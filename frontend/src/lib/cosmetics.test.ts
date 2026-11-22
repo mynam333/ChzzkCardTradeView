@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { installInventoryImages } from './inventoryCosmeticImages';
+import inventoryPreviewCatalog from './inventoryPreviewCatalog.json';
 import {
   __resetCosmeticRuntimeForTests,
   borderClass,
@@ -41,6 +44,17 @@ const svgMotionCss = (key: string, timelines: number, durationOffset: number = 0
 };
 
 describe('cosmetic SVG motion handling', () => {
+  it('ships every catalog preview under its immutable content hash', () => {
+    for (const theme of Object.values(inventoryPreviewCatalog)) {
+      expect(theme.sha256).toMatch(/^[a-f0-9]{64}$/);
+      for (const file of theme.images) {
+        const image = readFileSync(new URL(`../../public/inventory-previews/${file}`, import.meta.url));
+        expect(image.toString('ascii', 8, 12)).toBe('WEBP');
+        expect(file).toBe(createHash('sha256').update(image).digest('hex').slice(0, 32) + '.webp');
+      }
+    }
+  });
+
   it('reuses a raster for duplicate layers, restores a failed image and releases replaced previews', () => {
     const setProperty = vi.fn(), remove = vi.fn(), revokeObjectURL = vi.fn();
     const images: Array<{ onload?: () => void; onerror?: () => void }> = [];

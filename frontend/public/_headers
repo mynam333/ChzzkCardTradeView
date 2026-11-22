@@ -8,6 +8,9 @@
 /_next/static/*
   Cache-Control: public, max-age=31536000, immutable
 
+/inventory-previews/*
+  Cache-Control: public, max-age=31536000, immutable
+
 /construction/*
   Cache-Control: public, max-age=2592000
 
