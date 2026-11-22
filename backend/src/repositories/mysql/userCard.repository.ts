@@ -299,7 +299,7 @@ export class MysqlUserCardRepository implements IUserCardRepository {
     }
   }
 
-  private mapCardRow(row: any): any {
+  private mapCardRow(row: any, borders: Map<string, object>, nameEffects: Map<string, object>): any {
     return {
       id: Number(row.id),
       user_id: row.user_id,
@@ -312,8 +312,8 @@ export class MysqlUserCardRepository implements IUserCardRepository {
       is_locked: row.is_locked === 1 || row.is_locked === true,
       favorite_order: row.favorite_order ?? null,
       favorite_at: row.favorite_at ?? null,
-      border: row.border_id ? { id: row.border_id, name: row.border_name ?? null, style_json: row.border_style } : null,
-      name_effect: row.name_id ? { id: row.name_id, name: row.name_name ?? null, style_json: row.name_style, font_url: row.name_font_url, font_family: row.name_font_family } : null,
+      border: borders.get(String(row.border_item_id)) ?? null,
+      name_effect: nameEffects.get(String(row.name_effect_item_id)) ?? null,
       acquired_at: row.acquired_at,
       streamer: {
         channel_id: row.channel_id,
@@ -345,17 +345,30 @@ export class MysqlUserCardRepository implements IUserCardRepository {
              s.custom_image_url_4 as sci4, s.custom_image_url_5 as sci5,
              s.base_value as streamer_base_value, s.follower_count as streamer_follower,
              s.is_active as streamer_is_active, s.is_image_banned as streamer_is_image_banned,
-             s.serial_number as streamer_serial,
-             bi.id as border_id, bi.name as border_name, bi.style_json as border_style,
-             ni.id as name_id, ni.name as name_name, ni.style_json as name_style, ni.font_url as name_font_url, ni.font_family as name_font_family
+             s.serial_number as streamer_serial
       FROM user_cards uc
       JOIN streamers s ON uc.channel_id = s.channel_id
-      LEFT JOIN shop_items bi ON uc.border_item_id = bi.id
-      LEFT JOIN shop_items ni ON uc.name_effect_item_id = ni.id
       WHERE uc.user_id = ?
       ORDER BY CASE WHEN uc.favorite_order IS NULL THEN 1 ELSE 0 END, uc.favorite_order ASC, uc.id DESC
     `, userId);
-    return rows.map((row) => this.mapCardRow(row));
+    // A single equipped frame can be larger than the rest of the inventory combined.
+    const itemIds = new Set<string>();
+    for (const row of rows) {
+      if (row.border_item_id != null) itemIds.add(String(row.border_item_id));
+      if (row.name_effect_item_id != null) itemIds.add(String(row.name_effect_item_id));
+    }
+    const borders = new Map<string, object>();
+    const nameEffects = new Map<string, object>();
+    if (itemIds.size) {
+      const placeholders = [...itemIds].map(() => '?').join(', ');
+      const items = await this.getDb().all(`SELECT id, name, style_json, font_url, font_family FROM shop_items WHERE id IN (${placeholders})`, ...itemIds);
+      for (const item of items) {
+        const cosmetic = { id: item.id, name: item.name ?? null, style_json: item.style_json };
+        borders.set(String(item.id), cosmetic);
+        nameEffects.set(String(item.id), { ...cosmetic, font_url: item.font_url, font_family: item.font_family });
+      }
+    }
+    return rows.map((row) => this.mapCardRow(row, borders, nameEffects));
   }
 
   async findInventoryGroupsByUserId(userId: string): Promise<any[]> {

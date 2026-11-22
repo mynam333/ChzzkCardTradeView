@@ -2172,10 +2172,12 @@ export const recordAchievementEvent = async (input: AchievementEventInput): Prom
       );
       inserted = result.changes > 0;
     } else if (getDbMode() === 'MYSQL') {
+      // Bind serialized JSON as text before PostgreSQL casts it to an object.
+      const metadataParam = getSqlDialect() === 'postgres' ? '?::text::jsonb' : '?';
       const result = await getMysqlDb().run(`
         INSERT IGNORE INTO achievement_events
           (event_key, user_id, event_type, source_type, source_id, value, metadata_json, occurred_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ${metadataParam}, ?)
       `,
         input.eventKey,
         input.userId,

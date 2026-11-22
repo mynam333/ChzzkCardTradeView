@@ -1,6 +1,7 @@
 import React from 'react';
 import { API_BASE_URL } from './api';
 import { readCosmeticFrameLayers, type CosmeticFrameLayerConfig } from './cosmeticFrameLayers';
+import { installInventoryImages, SVG_DATA_URI_CSS } from './inventoryCosmeticImages';
 
 /**
  * 외부/교차 출처 이미지를 백엔드 프록시(동일 출처 + CORS 허용)로 우회시킵니다.
@@ -42,15 +43,38 @@ export const proxiedImage = (
   return `${API_BASE_URL}/image-proxy?${params.toString()}`;
 };
 
-/** shop_items.style_json(JSON 문자열)을 React 인라인 스타일 객체로 파싱 */
-export const parseStyle = (json?: string | null): React.CSSProperties => {
-  if (!json) return {};
+type FrameConfig = CosmeticFrameLayerConfig & { className: string };
+type StyleDefinition = { data: Record<string, unknown>; className: string; frame?: FrameConfig };
+const emptyDefinition: StyleDefinition = { data: {}, className: '' };
+const styleDefinitions = new Map<string, StyleDefinition>();
+let cachedStyleCharacters = 0;
+
+const styleDefinition = (json?: string | null): StyleDefinition => {
+  if (!json) return emptyDefinition;
+  const cached = styleDefinitions.get(json);
+  if (cached) return cached;
+  let definition = emptyDefinition;
   try {
-    return JSON.parse(json) as React.CSSProperties;
-  } catch {
-    return {};
+    const data = JSON.parse(json);
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      definition = { data, className: typeof data.class === 'string' ? data.class.trim() : '' };
+    }
+  } catch { /* Invalid or unfinished admin previews use the default style. */ }
+  while (styleDefinitions.size && (styleDefinitions.size >= 32 || cachedStyleCharacters + json.length > 8 * 1024 * 1024)) {
+    const oldest = styleDefinitions.keys().next().value!;
+    styleDefinitions.delete(oldest);
+    cachedStyleCharacters -= oldest.length;
   }
+  styleDefinitions.set(json, definition);
+  cachedStyleCharacters += json.length;
+  return definition;
 };
+
+export const parseStyle = (json?: string | null): React.CSSProperties =>
+  styleDefinition(json).data as React.CSSProperties;
+
+export const usesNameFallback = (json?: string | null): boolean =>
+  !!styleDefinition(json).data.fallback_ks_active;
 
 const loadedFonts = new Set<string>();
 const FONT_FILE_PATTERN = /\.(?:woff2?|ttf|otf)(?:[?#].*)?$/i;
@@ -166,26 +190,15 @@ export const borderStyle = (border?: { style_json?: string | null } | null): Rea
  * 실제 비주얼 CSS는 함께 저장된 {"css":...}가 ensureBorderCss로 주입됩니다.
  * (예시 라이브러리: 프로젝트 루트 card-borders/*.css)
  */
-export const cosmeticFrameConfig = (styleJson?: string | null): CosmeticFrameLayerConfig & { className: string } => {
-  if (!styleJson) return { className: '' };
-  try {
-    const obj = JSON.parse(styleJson);
-    const className = typeof obj?.class === 'string' ? obj.class.trim() : '';
-    return {
-      className,
-      ...(typeof obj?.css === 'string' ? readCosmeticFrameLayers(className, obj.css) : {})
-    };
-  } catch {
-    return { className: '' };
-  }
+export const cosmeticFrameConfig = (styleJson?: string | null): FrameConfig => {
+  const definition = styleDefinition(styleJson);
+  return definition.frame ??= {
+    className: definition.className,
+    ...(typeof definition.data.css === 'string' ? readCosmeticFrameLayers(definition.className, definition.data.css) : {})
+  };
 };
-export const borderClass = (border?: { style_json?: string | null } | null): string => {
-  // Callers asking only for a class must not scan large embedded artwork for layers.
-  try {
-    const obj = JSON.parse(border?.style_json || 'null');
-    return typeof obj?.class === 'string' ? obj.class.trim() : '';
-  } catch { return ''; }
-};
+export const borderClass = (border?: { style_json?: string | null } | null): string =>
+  styleDefinition(border?.style_json).className;
 
 /**
  * CSS 안의 인라인 SVG 데이터 URI를 브라우저가 처리할 수 있도록 정규화합니다.
@@ -194,8 +207,6 @@ export const borderClass = (border?: { style_json?: string | null } | null): str
  * - 이미 인코딩된 SVG(`%3C` 등)는 변화가 없습니다(멱등). base64 데이터 URI는 건드리지 않습니다.
  * 이렇게 하면 관리자가 인코딩을 일부 빠뜨린 SVG를 붙여넣어도 브라우저처럼 정상 렌더됩니다.
  */
-const SVG_DATA_URI_CSS = /(url\(\s*)(['"])(data:image\/svg\+xml,)([\s\S]*?)\2(\s*\))/gi;
-
 export const normalizeSvgInCss = (css: string): string => {
   if (!css || css.indexOf('data:image/svg+xml,') === -1) return css;
   // url( <quote> data:image/svg+xml, <payload> <same quote> )  — base64(;base64,)는 매칭되지 않음
@@ -306,6 +317,8 @@ export const migrateFramePxToContainerUnits = (css: string): string => {
 };
 
 type InjectedCosmeticCssSource = {
+  definition: StyleDefinition;
+  inventoryImages?: ReturnType<typeof installInventoryImages>;
   key: string;
   css: string;
   isFrame: boolean;
@@ -466,7 +479,8 @@ const compileCosmeticCss = (source: InjectedCosmeticCssSource): string => {
     const smilOnlySelector = `${source.motionSelector}[data-cosmetic-motion-smil-only="true"]`;
     cssText += `\n${smilOnlySelector},${smilOnlySelector}::before,${smilOnlySelector}::after{animation:none!important;}`;
   }
-  return source.fallbackCss ? `${cssText}\n${source.fallbackCss}` : cssText;
+  if (source.fallbackCss) cssText += `\n${source.fallbackCss}`;
+  return source.inventoryImages?.apply(cssText) ?? cssText;
 };
 
 const syncInjectedCosmeticCss = (source: InjectedCosmeticCssSource): void => {
@@ -632,7 +646,8 @@ const refreshCosmeticSvgMotionBudget = (): void => {
     let visibleArea = 0;
     let distance = Number.POSITIVE_INFINITY;
     let engaged = false;
-    const elements = Array.from(document.getElementsByClassName(source.key));
+    const elements = Array.from(document.getElementsByClassName(source.key))
+      .filter(element => !element.classList?.contains('inventory-cosmetic-preview'));
     const visibleElements = new Set<Element>();
     const smilOnlyElements = new Set<Element>();
     const cssOnlyElements = new Set<Element>();
@@ -910,9 +925,12 @@ export const __resetCosmeticRuntimeForTests = (): void => {
   }
 
   for (const key of injectedCosmeticCssSources.keys()) clearCosmeticMotionPausedAttributes(key);
+  for (const source of injectedCosmeticCssSources.values()) source.inventoryImages?.dispose();
   for (const style of injectedBorderCss.values()) style.remove();
   injectedBorderCss.clear();
   injectedCosmeticCssSources.clear();
+  styleDefinitions.clear();
+  cachedStyleCharacters = 0;
   cosmeticMotionBudgetLimitedKeys = new Set<string>();
   cosmeticMotionAdaptiveLodKeys = new Set<string>();
   cosmeticMotionCssOnlyKeys = new Set<string>();
@@ -931,16 +949,31 @@ export const __resetCosmeticRuntimeForTests = (): void => {
  * 주입 직전 SVG 데이터 URI를 정규화하여 인코딩 누락(`#`·`<`·`>`·줄바꿈)도 브라우저처럼 처리합니다.
  * css 없이 class만 있으면 아무것도 주입하지 않습니다.
  */
-export const ensureCosmeticCss = (cosmetic?: { style_json?: string | null } | null): void => {
+export const ensureCosmeticCss = (cosmetic?: { style_json?: string | null } | null, inventoryPreview = false): void => {
   if (typeof document === 'undefined' || !cosmetic?.style_json) return;
-  let parsed: unknown;
-  try { parsed = JSON.parse(cosmetic.style_json); } catch { return; }
-  if (!parsed || typeof parsed !== 'object') return;
-  const obj = parsed as Record<string, unknown>;
-  if (typeof obj.class !== 'string') return;
-  const key = obj.class.trim();
+  const definition = styleDefinition(cosmetic.style_json);
+  const { data: obj, className: key } = definition;
   if (!key) return;
+  const previousSource = injectedCosmeticCssSources.get(key);
+  if (previousSource && (previousSource.definition === definition || (
+    previousSource.css === obj.css &&
+    previousSource.definition.data.fallback_ks_active === obj.fallback_ks_active &&
+    previousSource.definition.data.fallback_ks_css === obj.fallback_ks_css
+  ))) {
+    previousSource.definition = definition;
+    if (inventoryPreview && previousSource.inventoryImages === undefined) {
+      previousSource.inventoryImages = installInventoryImages(previousSource.motionSelector, stripSvgSmilAnimationsInCss(previousSource.css));
+      if (previousSource.inventoryImages) syncInjectedCosmeticCss(previousSource);
+    }
+    if (!inventoryPreview && previousSource.isFrame) {
+      ensureCosmeticSvgMotionBudgetObserver();
+      scheduleCosmeticSvgMotionBudgetRefresh();
+    }
+    return;
+  }
   if (typeof obj.css !== 'string' || !obj.css.trim()) {
+    if (!previousSource) return;
+    previousSource.inventoryImages?.dispose();
     clearCosmeticMotionPausedAttributes(key);
     const stale = injectedBorderCss.get(key);
     if (stale) {
@@ -961,20 +994,14 @@ export const ensureCosmeticCss = (cosmetic?: { style_json?: string | null } | nu
     const fallbackFontName = fontNameMatch ? fontNameMatch[1] : 'GMarketSans';
     fallbackCss = `${obj.fallback_ks_css}\n.${key} .ne-fallback-char { font-family: "${fallbackFontName}" !important; }`;
   }
-  const previousSource = injectedCosmeticCssSources.get(key);
-  if (previousSource?.css === css && previousSource.fallbackCss === fallbackCss) {
-    // A gallery can mount many copies of the same large artwork. Keep the style
-    // and its current timeline intact; only refresh visibility for the new card.
-    scheduleCosmeticSvgMotionBudgetRefresh();
-    return;
-  }
   const source: InjectedCosmeticCssSource = {
+    definition,
     key,
     css,
     isFrame: key.split(/\s+/).some((name) => name.startsWith('cb-')),
     fallbackCss,
     hasSvgSmil: SVG_SMIL_RAW_OR_ENCODED_START.test(css),
-    hasDomLayers: !!readCosmeticFrameLayers(key, css).layers?.length,
+    hasDomLayers: !!cosmeticFrameConfig(cosmetic.style_json).layers?.length,
     // 7개 타임라인을 비용 1의 기준 단위로 두며, 현재 운영 테마의
     // 20~24개 SMIL은 약 2.86~3.43배의 가시 면적 예산을 사용합니다.
     svgSmilMotionWeight: Math.max(
@@ -983,6 +1010,10 @@ export const ensureCosmeticCss = (cosmetic?: { style_json?: string | null } | nu
     ),
     motionSelector: cosmeticClassSelector(key)
   };
+  previousSource?.inventoryImages?.dispose();
+  if (inventoryPreview || previousSource?.inventoryImages !== undefined) {
+    source.inventoryImages = installInventoryImages(source.motionSelector, stripSvgSmilAnimationsInCss(source.css));
+  }
   const needsSvgMotionBudgetReapproval = source.isFrame && source.hasSvgSmil && (
     !previousSource
     || !previousSource.hasSvgSmil
@@ -990,7 +1021,7 @@ export const ensureCosmeticCss = (cosmetic?: { style_json?: string | null } | nu
     || previousSource.svgSmilMotionWeight !== source.svgSmilMotionWeight
   );
   if (!source.isFrame || !source.hasSvgSmil) {
-    clearCosmeticMotionPausedAttributes(key);
+    if (previousSource) clearCosmeticMotionPausedAttributes(key);
     cosmeticMotionBudgetLimitedKeys.delete(key);
     cosmeticMotionAdaptiveLodKeys.delete(key);
     cosmeticMotionCssOnlyKeys.delete(key);
@@ -1010,8 +1041,10 @@ export const ensureCosmeticCss = (cosmetic?: { style_json?: string | null } | nu
     injectedBorderCss.set(key, el);
   }
   syncInjectedCosmeticCss(source);
-  if (source.isFrame) ensureCosmeticSvgMotionBudgetObserver();
-  scheduleCosmeticSvgMotionBudgetRefresh();
+  if (!inventoryPreview && source.isFrame) {
+    ensureCosmeticSvgMotionBudgetObserver();
+    scheduleCosmeticSvgMotionBudgetRefresh();
+  }
 };
 /** 하위 호환 별칭 */
 export const ensureBorderCss = ensureCosmeticCss;

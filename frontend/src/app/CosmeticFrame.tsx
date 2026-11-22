@@ -29,17 +29,17 @@ const renderLayers = (layers?: readonly CosmeticFrameLayer[]): React.ReactNode =
  * - {"css":"..."} 가 함께 있으면 해당 원본 CSS를 문서에 1회 주입합니다.
  * - class 가 없으면 아무것도 렌더링하지 않습니다(레거시 인라인 테두리는 컨테이너 style로 처리).
  */
-export const CosmeticFrame: React.FC<{ border?: BorderLike | null; className?: string }> = ({ border, className }) => {
+export const CosmeticFrame: React.FC<{ border?: BorderLike | null; className?: string; inventoryPreview?: boolean }> = React.memo(function CosmeticFrame({ border, className, inventoryPreview }) {
   const styleJson = border?.style_json;
   const { className: cls, imageLayerLayout, layers, layerError } = useMemo(() => cosmeticFrameConfig(styleJson), [styleJson]);
   const decoration = useMemo(() => renderLayers(layers), [layers]);
   useEffect(() => {
-    ensureBorderCss({ style_json: styleJson });
-  }, [styleJson]);
+    ensureBorderCss({ style_json: styleJson }, inventoryPreview);
+  }, [styleJson, inventoryPreview]);
   if (!cls) return null;
   return (
-    <div className={`cosmetic-frame ${cls}${className ? ` ${className}` : ''}`} data-cosmetic-layout={imageLayerLayout} data-cosmetic-layer-error={layerError ? 'true' : undefined} aria-hidden="true">
+    <div className={`cosmetic-frame ${cls}${inventoryPreview ? ' inventory-cosmetic-preview' : ''}${className ? ` ${className}` : ''}`} data-cosmetic-layout={imageLayerLayout} data-cosmetic-layer-error={layerError ? 'true' : undefined} aria-hidden="true">
       {decoration}
     </div>
   );
-};
+});

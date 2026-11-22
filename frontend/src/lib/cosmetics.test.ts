@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installInventoryImages } from './inventoryCosmeticImages';
 import {
   __resetCosmeticRuntimeForTests,
+  borderClass,
+  cosmeticFrameConfig,
   ensureCosmeticCss,
   MAX_CONCURRENT_SVG_MOTION_AREA,
   MAX_CONCURRENT_SVG_MOTION_THEMES,
@@ -38,6 +41,72 @@ const svgMotionCss = (key: string, timelines: number, durationOffset: number = 0
 };
 
 describe('cosmetic SVG motion handling', () => {
+  it('reuses a raster for duplicate layers, restores a failed image and releases replaced previews', () => {
+    const setProperty = vi.fn(), remove = vi.fn(), revokeObjectURL = vi.fn();
+    const images: Array<{ onload?: () => void; onerror?: () => void }> = [];
+    const exports: Array<(blob: Blob | null) => void> = [];
+    class TestImage {
+      naturalWidth = 100;
+      naturalHeight = 160;
+      onload?: () => void;
+      constructor() { images.push(this); }
+    }
+    vi.stubGlobal('Image', TestImage);
+    vi.stubGlobal('URL', { createObjectURL: () => 'blob:thumb', revokeObjectURL });
+    vi.stubGlobal('document', {
+      head: { appendChild: vi.fn() },
+      createElement: (tag: string) => tag === 'style' ? { sheet: { cssRules: [{ style: { setProperty } }] }, remove } :
+        { getContext: () => ({ drawImage: vi.fn() }), toBlob: (callback: (blob: Blob | null) => void) => exports.push(callback) }
+    });
+    const first = 'url("data:image/svg+xml,%3Csvg%3Eone%3C/svg%3E")';
+    const second = 'url("data:image/svg+xml,%3Csvg%3Etwo%3C/svg%3E")';
+    const pending = 'url("data:image/svg+xml,%3Csvg%3Ethree%3C/svg%3E")';
+    const preview = installInventoryImages('.cb-test', `.cb-test{background:${first},${first},${second},${pending}}`)!;
+    expect(images).toHaveLength(3);
+    images[0].onload!();
+    exports[0](new Blob(['raster']));
+    expect(setProperty).toHaveBeenCalledWith('--chikapo-inventory-image-0', 'url("blob:thumb")');
+    expect(setProperty).toHaveBeenCalledWith('--chikapo-inventory-image-1', 'url("blob:thumb")');
+    images[1].onerror!();
+    expect(setProperty).toHaveBeenCalledWith('--chikapo-inventory-image-2', second);
+    images[2].onload!();
+    preview.dispose();
+    exports[1](new Blob(['late']));
+    expect(setProperty).toHaveBeenCalledTimes(3);
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:thumb');
+  });
+
+  it('shares repeated inventory styles and freezes SVG document animations only in the inventory', () => {
+    const styles: { textContent: string }[] = [];
+    vi.stubGlobal('document', {
+      createElement: () => ({ textContent: '', setAttribute: vi.fn(), remove: vi.fn() }),
+      head: { appendChild: (style: { textContent: string }) => styles.push(style) }
+    });
+    const svg = '<svg><style>@keyframes pulse{to{opacity:.5}}</style><path id="art"/><animate attributeName="opacity" dur="1s"/></svg>';
+    const cosmetic = { style_json: JSON.stringify({ class: 'cb-many', css: `.cb-many{background:url("data:image/svg+xml,${encodeURIComponent(svg)}")}` }) };
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const config = cosmeticFrameConfig(cosmetic.style_json);
+      for (let i = 0; i < 60; i += 1) {
+        expect(borderClass(cosmetic)).toBe('cb-many');
+        expect(cosmeticFrameConfig(cosmetic.style_json)).toBe(config);
+        ensureCosmeticCss(cosmetic, true);
+      }
+      expect(parse.mock.calls.filter(([value]) => value === cosmetic.style_json)).toHaveLength(1);
+      expect(styles).toHaveLength(2);
+      const [thumbnail, full] = styles.map(style => style.textContent);
+      expect(thumbnail).toContain('.cb-many.inventory-cosmetic-preview');
+      expect(full).toContain('var(--chikapo-inventory-image-0,url(');
+      expect(full).not.toContain('animation%3Anone');
+      expect(thumbnail).toContain('animation%3Anone');
+      expect(thumbnail).toContain('art');
+      expect(thumbnail).not.toMatch(/%3Canimate\b/);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it('keeps three small themes active but prioritizes engagement within the visible-area budget', () => {
     const smallCandidates = ['a', 'b', 'c', 'd'].map((key, order) => ({
       key,

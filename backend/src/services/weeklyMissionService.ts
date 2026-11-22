@@ -27,6 +27,13 @@ const RELEVANT_EVENT_TYPES = [
   'market.purchase',
   'market.sale'
 ] as const;
+const DISTINCT_METADATA_FIELDS = [
+  ['minigame.success', 'game_type'],
+  ['card.fused', 'channel_id'],
+  ['trade.completed', 'counterparty_user_id'],
+  ['market.purchase', 'seller_id'],
+  ['market.sale', 'buyer_id']
+] as const;
 
 export type WeeklyMissionWindow = {
   week_key: string;
@@ -158,19 +165,22 @@ const loadWeeklyMissionStats = async (userId: string, window: WeeklyMissionWindo
     totalRows = await db.all(`SELECT event_type, COUNT(*) AS event_count, COALESCE(SUM(value), 0) AS value_sum FROM achievement_events WHERE user_id = ? AND occurred_at >= ? AND occurred_at < ? AND event_type IN (${placeholders}) GROUP BY event_type`, params);
     sourceRows = await db.all("SELECT event_type, source_id AS value FROM achievement_events WHERE user_id = ? AND occurred_at >= ? AND occurred_at < ? AND event_type = 'login.daily' AND source_id IS NOT NULL GROUP BY event_type, source_id", userId, start, end);
     const dialect = getSqlDialect();
-    const jsonValue = (key: string) => dialect === 'postgres'
-      ? `(metadata_json->>'${key}')`
-      : `JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.${key}'))`;
-    for (const [eventType, key] of [
-      ['minigame.success', 'game_type'],
-      ['card.fused', 'channel_id'],
-      ['trade.completed', 'counterparty_user_id'],
-      ['market.purchase', 'seller_id'],
-      ['market.sale', 'buyer_id']
-    ]) {
-      const expression = jsonValue(key);
-      const rows = await db.all(`SELECT event_type, '${key}' AS metadata_key, ${expression} AS value FROM achievement_events WHERE user_id = ? AND occurred_at >= ? AND occurred_at < ? AND event_type = ? AND ${expression} IS NOT NULL GROUP BY event_type, ${expression}`, userId, start, end, eventType);
-      metadataRows.push(...rows);
+    if (dialect === 'postgres') {
+      const fields = DISTINCT_METADATA_FIELDS.map(([event, key]) => `('${event}', '${key}')`).join(', ');
+      // Old events contain a JSONB string. Decode those separately so a malformed
+      // historical string cannot abort aggregation of the rest of the week.
+      metadataRows = await db.all(`
+        SELECT DISTINCT e.event_type, f.metadata_key, e.metadata_json ->> f.metadata_key AS value,
+               CASE WHEN jsonb_typeof(e.metadata_json) = 'string' THEN e.metadata_json #>> '{}' END AS legacy_metadata
+        FROM achievement_events e
+        JOIN (VALUES ${fields}) AS f(event_type, metadata_key) ON f.event_type = e.event_type
+        WHERE e.user_id = ? AND e.occurred_at >= ? AND e.occurred_at < ?`, userId, start, end);
+    } else {
+      for (const [eventType, key] of DISTINCT_METADATA_FIELDS) {
+        const expression = `JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.${key}'))`;
+        const rows = await db.all(`SELECT event_type, '${key}' AS metadata_key, ${expression} AS value FROM achievement_events WHERE user_id = ? AND occurred_at >= ? AND occurred_at < ? AND event_type = ? AND ${expression} IS NOT NULL GROUP BY event_type, ${expression}`, userId, start, end, eventType);
+        metadataRows.push(...rows);
+      }
     }
     const dayExpression = dialect === 'postgres'
       ? "TO_CHAR(occurred_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD')"
@@ -187,9 +197,11 @@ const loadWeeklyMissionStats = async (userId: string, window: WeeklyMissionWindo
     if (row.value != null) distinctSources.get(key)!.add(String(row.value));
   }
   for (const row of metadataRows) {
+    const value = row.value ?? safeJson<Record<string, unknown> | null>(row.legacy_metadata, null)?.[row.metadata_key];
+    if ((typeof value !== 'string' && typeof value !== 'number') || !String(value).trim()) continue;
     const key = `${row.event_type}:${row.metadata_key}`;
     if (!distinctMetadata.has(key)) distinctMetadata.set(key, new Set());
-    if (row.value != null && String(row.value)) distinctMetadata.get(key)!.add(String(row.value));
+    distinctMetadata.get(key)!.add(String(value));
   }
   for (const row of activeDayRows) {
     const key = String(row.event_type);

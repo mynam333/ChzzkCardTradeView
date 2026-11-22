@@ -20,6 +20,35 @@ beforeEach(() => {
 });
 
 describe('achievement database load', () => {
+  it('writes PostgreSQL event metadata as an object and counts mixed historical seller records once', async () => {
+    const { ensureAchievementTables, recordAchievementEvent } = await import('../services/achievementService');
+    const { getWeeklyMissions } = await import('../services/weeklyMissionService');
+    await ensureAchievementTables();
+    const event = { seller_id: 'seller-a', listing_type: 'fixed' };
+    await recordAchievementEvent({ eventKey: 'purchase', userId: 'owner', eventType: 'market.purchase', metadata: event, evaluate: false });
+    const write = mocks.db.run.mock.calls.find(([sql]) => /INSERT IGNORE INTO achievement_events/.test(sql));
+    expect(write?.[0]).toContain('?::text::jsonb');
+    expect(JSON.parse(write?.[7])).toEqual(event);
+
+    const condition = { kind: 'distinct_metadata', event_type: 'market.purchase', metadata_key: 'seller_id', target: 3, label: '판매자' };
+    const assignments = Array.from({ length: 5 }, (_, id) => ({ id, conditions_json: [condition] }));
+    const sellers = [
+      { value: 'seller-a' },
+      { legacy_metadata: JSON.stringify({ seller_id: 'seller-a', listing_type: 'auction' }) },
+      { legacy_metadata: JSON.stringify({ seller_id: 'seller-b' }) },
+      { legacy_metadata: '{invalid' }, { legacy_metadata: 'null' }, { legacy_metadata: '{}' }
+    ];
+    mocks.db.all.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM weekly_mission_assignments')) return assignments;
+      if (sql.includes('AS legacy_metadata')) return sellers.map(row => ({ ...row, event_type: 'market.purchase', metadata_key: 'seller_id' }));
+      return [];
+    });
+    const progress = async () => (await getWeeklyMissions('owner')).missions[0];
+    expect(await progress()).toMatchObject({ progress: 2, status: 'in_progress' });
+    sellers.push({ value: 'seller-c' });
+    expect(await progress()).toMatchObject({ progress: 3, status: 'claimable' });
+  });
+
   it('does not scan historical rows when PostgreSQL already enforces the required unique keys', async () => {
     mocks.db.all.mockResolvedValue([
       { table_name: 'achievements', key_columns: 'code' },

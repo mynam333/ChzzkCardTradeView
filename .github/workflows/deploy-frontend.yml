@@ -67,6 +67,9 @@ jobs:
       - name: Test large inventory and trade selection
         run: pnpm --filter frontend test:inventory
 
+      - name: Test cosmetic rendering and inventory previews
+        run: pnpm --filter frontend test:cosmetics
+
       - name: Test shared icon assets and navigation
         run: |
           node frontend/scripts/generate-icon-assets.mjs

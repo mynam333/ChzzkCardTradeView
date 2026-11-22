@@ -1302,6 +1302,20 @@ html.easter-egg-mode .card-star {
   pointer-events: none !important;
 }
 
+[data-inventory-card] {
+  content-visibility: auto;
+}
+
+[data-inventory-card] .inventory-cosmetic-preview,
+[data-inventory-card] .inventory-cosmetic-preview *,
+[data-inventory-card] .inventory-cosmetic-preview::before,
+[data-inventory-card] .inventory-cosmetic-preview::after,
+[data-inventory-card] .inventory-cosmetic-preview *::before,
+[data-inventory-card] .inventory-cosmetic-preview *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
 /* 화면 밖/숨김 탭에서는 자식 및 그 가상 요소까지 현재 재생 위치를 유지합니다. */
 .cosmetic-frame[data-cosmetic-motion-paused="true"],
 .cosmetic-frame[data-cosmetic-motion-paused="true"]::before,

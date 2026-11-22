@@ -5,8 +5,8 @@ import {
   ensureCosmeticCss,
   ensureFont,
   nameEffectClass,
-  nameEffectFontStyle,
-  nameEffectStyle
+  nameEffectStyle,
+  usesNameFallback
 } from '@/lib/cosmetics';
 import { KS_2350_HANGUL } from '@/lib/korean';
 
@@ -83,29 +83,20 @@ const renderWithFallback = (node: React.ReactNode): React.ReactNode => {
  * - style_json 의 class 가 있으면 해당 클래스를 적용하고, {"css":..}가 있으면 문서에 1회 주입합니다.
  * - class 가 없으면 레거시 인라인 스타일(nameEffectStyle)을 적용합니다.
  */
-export const CosmeticName: React.FC<{ effect?: EffectLike | null; className?: string; children: React.ReactNode }> = ({ effect, className, children }) => {
+export const CosmeticName: React.FC<{ effect?: EffectLike | null; className?: string; children: React.ReactNode; inventoryPreview?: boolean }> = React.memo(function CosmeticName({ effect, className, children, inventoryPreview }) {
   const cls = nameEffectClass(effect);
+  const { style_json, font_url, font_family } = effect ?? {};
   useEffect(() => {
-    ensureCosmeticCss(effect);
-    ensureFont(effect?.font_url, effect?.font_family);
-  }, [effect?.style_json, effect?.font_url, effect?.font_family]);
-
-  // parsed style_json 가져오기
-  const parsed = (() => {
-    try {
-      return effect?.style_json ? JSON.parse(effect.style_json) : null;
-    } catch {
-      return null;
-    }
-  })();
-  const fallbackActive = !!parsed?.fallback_ks_active;
+    ensureCosmeticCss({ style_json }, inventoryPreview);
+    ensureFont(font_url, font_family);
+  }, [style_json, font_url, font_family, inventoryPreview]);
 
   return (
     <span
-      className={`${className || ''}${cls ? ` ${cls}` : ''}`}
+      className={`${className || ''}${cls ? ` ${cls}` : ''}${effect && inventoryPreview ? ' inventory-cosmetic-preview' : ''}`}
       style={cls ? {} : nameEffectStyle(effect)}
     >
-      {fallbackActive ? renderWithFallback(children) : children}
+      {usesNameFallback(style_json) ? renderWithFallback(children) : children}
     </span>
   );
-};
+});

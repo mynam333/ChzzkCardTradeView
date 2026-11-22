@@ -19,6 +19,26 @@ describe('MysqlUserCardRepository PostgreSQL id normalization', () => {
     vi.clearAllMocks();
   });
 
+  it('loads shared equipped artwork once and preserves missing items, font fields, and compact snapshots', async () => {
+    const card = { user_id: 'owner', channel_id: 'one', border_item_id: '9', name_effect_item_id: '8' };
+    mocks.db.all.mockResolvedValueOnce([{ ...card, id: '1' }, { ...card, id: '2' }, { ...card, id: '3', border_item_id: 17 }])
+      .mockResolvedValueOnce([
+        { id: '9', name: 'frame', style_json: 'frame-style' },
+        { id: '8', name: 'name', style_json: 'name-style', font_url: '/font.woff2', font_family: 'Fixture' }
+      ]);
+    const cards = await new MysqlUserCardRepository().findByUserId('owner');
+    expect(mocks.db.all.mock.calls).toHaveLength(2);
+    expect(mocks.db.all.mock.calls[0][0]).not.toMatch(/shop_items|style_json/);
+    expect(mocks.db.all.mock.calls[1].slice(1)).toEqual(['9', '8', '17']);
+    expect(cards[0].border).toBe(cards[1].border);
+    expect(cards[0].name_effect).toBe(cards[2].name_effect);
+    expect(cards[2].border).toBeNull();
+    expect(compactUserCards(cards).cosmetics).toEqual([
+      { kind: 'border', value: { id: '9', name: 'frame', style_json: 'frame-style' } },
+      { kind: 'name_effect', value: { id: '8', name: 'name', style_json: 'name-style', font_url: '/font.woff2', font_family: 'Fixture' } }
+    ]);
+  });
+
   it('returns bigint-style string card ids as numbers and preserves them in compact responses', async () => {
     mocks.db.all.mockResolvedValue([{
       id: '900719',

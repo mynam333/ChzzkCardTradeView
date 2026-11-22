@@ -2434,7 +2434,7 @@ export const GachaTab: React.FC = () => {
                       className={`group relative flex aspect-[5/8] w-full flex-col justify-between overflow-hidden rounded-xl bg-card shadow-md transition duration-300 hover:-translate-y-1 hover:shadow-lg select-none cursor-pointer border border-border/80 ${star >= 1 ? `card-star card-star-${star}` : ''} ${isSelected ? 'ring-4 ring-primary ring-offset-2 ring-offset-background scale-[0.98]' : ''}`}
                     >
                       {/* 프리미엄 테두리 코스메틱 오버레이 */}
-                      <CosmeticFrame border={card.border} />
+                      <CosmeticFrame border={card.border} inventoryPreview />
 
                       {/* 다중 선택 모드 체크박스 오버레이 */}
                       {selectionMode && (
@@ -2539,7 +2539,7 @@ export const GachaTab: React.FC = () => {
                               ))}
                             </div>
                           )}
-                          <CosmeticName effect={card.name_effect} className="block text-sm font-bold tracking-tight truncate drop-shadow">{streamer.name}</CosmeticName>
+                          <CosmeticName effect={card.name_effect} inventoryPreview className="block text-sm font-bold tracking-tight truncate drop-shadow">{streamer.name}</CosmeticName>
                           <p className="text-[8.5px] text-zinc-300 drop-shadow">{Number(streamer.follower_count || 0).toLocaleString('ko-KR')} 팔로워</p>
 
                           <div className="flex items-center justify-between border-t border-white/10 pt-1">

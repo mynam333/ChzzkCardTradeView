@@ -86,7 +86,8 @@ const moveCosmetic = (
   itemIdKey: 'border_item_id' | 'name_effect_item_id',
   refKey: Extract<CompactRefKey, 'border_ref' | 'name_effect_ref'>,
   cosmetics: CompactCosmeticEntry[],
-  entriesByItem: Map<string, Map<string, NaturalEntry>>
+  entriesByItem: Map<string, Map<string, NaturalEntry>>,
+  signatures: WeakMap<object, string>
 ) => {
   if (!hasOwn(source, nestedKey) || source[nestedKey] === undefined) {
     target[refKey] = USER_CARDS_COMPACT_ABSENT_REF;
@@ -105,7 +106,11 @@ const moveCosmetic = (
   const valueId = typeof value === 'object' && value
     ? (value as Record<string, unknown>).id
     : undefined;
-  const signature = wireSignature(value);
+  let signature = typeof value === 'object' ? signatures.get(value) : undefined;
+  if (signature === undefined) {
+    signature = wireSignature(value);
+    if (typeof value === 'object') signatures.set(value, signature);
+  }
   let entries = entriesByItem.get(naturalKey);
   if (!entries) {
     entries = new Map();
@@ -132,6 +137,7 @@ export const compactUserCards = (cards: readonly Record<string, unknown>[]): Use
   const cosmetics: CompactCosmeticEntry[] = [];
   const streamerEntries = new Map<string, Map<string, NaturalEntry>>();
   const cosmeticEntries = new Map<string, Map<string, NaturalEntry>>();
+  const cosmeticSignatures = new WeakMap<object, string>();
 
   const compactCards = cards.map((source) => {
     assertNoReservedRefs(source);
@@ -140,8 +146,8 @@ export const compactUserCards = (cards: readonly Record<string, unknown>[]): Use
     delete target.border;
     delete target.name_effect;
     moveStreamer(source, target, streamers, streamerEntries);
-    moveCosmetic(source, target, 'border', 'border_item_id', 'border_ref', cosmetics, cosmeticEntries);
-    moveCosmetic(source, target, 'name_effect', 'name_effect_item_id', 'name_effect_ref', cosmetics, cosmeticEntries);
+    moveCosmetic(source, target, 'border', 'border_item_id', 'border_ref', cosmetics, cosmeticEntries, cosmeticSignatures);
+    moveCosmetic(source, target, 'name_effect', 'name_effect_item_id', 'name_effect_ref', cosmetics, cosmeticEntries, cosmeticSignatures);
     return target;
   });
 
