@@ -5,6 +5,7 @@ import path from 'path';
 import { __setSqliteDbForTest } from '../services/db';
 import {
   initRepositories,
+  couponRepository,
   marketRepository,
   minigameRepository,
   notificationRepository,
@@ -16,6 +17,7 @@ import {
   userCardRepository,
   userRepository
 } from '../repositories';
+import { claimCoupon, expireCoupon } from '../controllers/couponController';
 import {
   clearStreamerDetailCache,
   clearStreamerLiveStatusCache,
@@ -110,6 +112,43 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('관리자 쿠폰 만료', () => {
+  it.each(['single', 'multi'] as const)('%s 쿠폰을 만료하면 이후 등록만 차단하고 재요청 시 만료 시각을 유지한다', async (type) => {
+    seedUser(db, 'first');
+    seedUser(db, 'second');
+    const coupon = await couponRepository.create({
+      code: 'EVENT', coupon_type: type, reward_type: 'point', points: 300,
+      reward_channel_id: null, reward_quantity: 0, max_uses: type === 'single' ? 5 : 0, used_count: 0,
+      expires_at: type === 'single' ? '2099-01-01T00:00:00Z' : null
+    });
+    const id = coupon.id!;
+    expect((await couponRepository.redeemAtomic(id, 'first')).ok).toBe(true);
+
+    const res = createJsonResponse();
+    await expireCoupon({ params: { id: String(id) } } as any, res);
+    expect(res.body.id).toBe(id);
+    expect(Date.parse(res.body.expires_at)).toBeLessThanOrEqual(Date.now());
+    expect(await couponRepository.expire(id)).toBe(res.body.expires_at);
+
+    const claimRes = createJsonResponse();
+    await claimCoupon({ user: { id: 'second' }, body: { code: coupon.code } } as any, claimRes);
+    expect(claimRes.statusCode).toBe(410);
+    expect(await couponRepository.redeemAtomic(id, 'second')).toEqual({ ok: false, reason: 'EXPIRED' });
+    expect(await couponRepository.findByCode(coupon.code)).toMatchObject({ used_count: 1, expires_at: res.body.expires_at });
+    expect(db.prepare('SELECT user_id FROM coupon_logs').all()).toEqual([{ user_id: 'first' }]);
+    expect(db.prepare('SELECT point FROM users ORDER BY id').all()).toEqual([{ point: 300 }, { point: 0 }]);
+  });
+
+  it('이미 만료된 쿠폰은 원래 시각을 유지하고 없는 쿠폰은 404를 반환한다', async () => {
+    const oldExpiry = '2020-01-01T00:00:00Z';
+    const { lastInsertRowid } = db.prepare("INSERT INTO coupons (code, coupon_type, expires_at) VALUES ('OLD', 'multi', ?)").run(oldExpiry);
+    expect(await couponRepository.expire(Number(lastInsertRowid))).toBe(oldExpiry);
+    const res = createJsonResponse();
+    await expireCoupon({ params: { id: '999' } } as any, res);
+    expect(res.statusCode).toBe(404);
+  });
 });
 
 describe('ReportRepository (신고 중복 방지 / 배치 조회)', () => {

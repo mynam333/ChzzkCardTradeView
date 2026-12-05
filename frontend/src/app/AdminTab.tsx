@@ -59,7 +59,7 @@ import { CosmeticFrameStatus } from './CosmeticFrameStatus';
 import { CosmeticName } from './CosmeticName';
 import { AdminTitlesTab } from './AdminTitlesTab';
 import { AdminAchievementsTab } from './AdminAchievementsTab';
-import { formatLocalDateTime, formatLocalDateTimeInput, localDateTimeInputToIso } from '@/lib/time';
+import { formatLocalDateTime, formatLocalDateTimeInput, localDateTimeInputToIso, parseAppDate } from '@/lib/time';
 import styles from './AdminTab.module.css';
 
 type AdminSubTab = 'dashboard' | 'insights' | 'users' | 'titles' | 'achievements' | 'coupons' | 'announcements' | 'push' | 'reports' | 'trades' | 'asset-events' | 'streamers' | 'shop' | 'maintenance';
@@ -283,6 +283,7 @@ export const AdminTab: React.FC = () => {
 
   // 쿠폰
   const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [expiringCouponId, setExpiringCouponId] = useState<number | null>(null);
   const [couponStreamers, setCouponStreamers] = useState<any[]>([]);
   const [couponStreamerSearch, setCouponStreamerSearch] = useState('');
   const [couponForm, setCouponForm] = useState({
@@ -714,6 +715,25 @@ export const AdminTab: React.FC = () => {
         toast(data.message || '쿠폰 발급 오류');
       }
     } catch { toast('서버 통신 에러'); }
+  };
+
+  const handleExpireCoupon = async (coupon: Coupon) => {
+    if (expiringCouponId !== null || !window.confirm(`‘${coupon.code}’ 쿠폰을 지금 만료할까요? 만료 후에는 이 코드로 보상을 받을 수 없습니다.`)) return;
+    setExpiringCouponId(coupon.id);
+    try {
+      const res = await apiFetch(`/admin/coupons/${coupon.id}/expire`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        toast(data.message || '쿠폰 만료 처리에 실패했습니다.');
+        return;
+      }
+      setCoupons((current) => current.map((item) => item.id === coupon.id ? { ...item, expires_at: data.expires_at } : item));
+      toast(`‘${coupon.code}’ 쿠폰을 만료했습니다.`);
+    } catch {
+      toast('서버와 통신할 수 없습니다. 쿠폰 목록을 새로고침해 주세요.');
+    } finally {
+      setExpiringCouponId(null);
+    }
   };
 
   const handleCreateAnnouncement = async () => {
@@ -2436,6 +2456,9 @@ export const AdminTab: React.FC = () => {
                 <p className="text-xs text-muted-foreground text-center py-6">발급된 쿠폰이 없습니다.</p>
               ) : coupons.map((c) => {
                 const rewards = couponRewards(c);
+                const deadline = parseAppDate(c.expires_at);
+                const expired = deadline !== null && deadline.getTime() <= Date.now();
+                const soldOut = c.coupon_type === 'single' && c.used_count >= c.max_uses;
                 return (
                   <div key={c.id} className="flex items-center justify-between rounded-lg bg-secondary/30 px-3 py-2">
                     <div className="min-w-0">
@@ -2445,9 +2468,21 @@ export const AdminTab: React.FC = () => {
                         {c.expires_at ? ` · ~${formatLocalDateTime(c.expires_at, { hour12: true })}` : ' · 무기한'}
                       </p>
                     </div>
-                    <span className="shrink-0 text-[11px] font-bold text-primary ml-2">
-                      {c.coupon_type === 'single' ? `${c.used_count}/${c.max_uses}` : `${c.used_count} 사용`}
-                    </span>
+                    <div className="ml-2 flex shrink-0 flex-col items-end gap-1">
+                      <span className="text-[11px] font-bold text-primary">
+                        {c.coupon_type === 'single' ? `${c.used_count}/${c.max_uses}` : `${c.used_count} 사용`}
+                      </span>
+                      {soldOut && <span className="text-xs text-muted-foreground">수량 소진</span>}
+                      {expired ? (
+                        <span className="text-xs text-muted-foreground">만료됨</span>
+                      ) : (
+                        <button type="button" disabled={expiringCouponId !== null}
+                          aria-label={`${c.code} 쿠폰 지금 만료`} onClick={() => handleExpireCoupon(c)}
+                          className="rounded border border-border px-2 py-1 text-xs font-semibold hover:text-destructive disabled:opacity-50">
+                          {expiringCouponId === c.id ? '처리 중…' : '지금 만료'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}

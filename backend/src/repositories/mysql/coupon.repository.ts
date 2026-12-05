@@ -70,6 +70,20 @@ export class MysqlCouponRepository implements ICouponRepository {
     return coupon;
   }
 
+  async expire(couponId: number): Promise<string | null> {
+    return this.getDb().transaction(async (tx) => {
+      const row = await tx.get('SELECT expires_at FROM coupons WHERE id = ? FOR UPDATE', couponId);
+      if (!row) return null;
+      const now = new Date();
+      if (row.expires_at && new Date(row.expires_at).getTime() <= now.getTime()) {
+        return new Date(row.expires_at).toISOString();
+      }
+      const expiresAt = now.toISOString();
+      await tx.run('UPDATE coupons SET expires_at = ? WHERE id = ?', expiresAt, couponId);
+      return expiresAt;
+    });
+  }
+
   async incrementUsedCount(couponId: number): Promise<void> {
     await this.getDb().run('UPDATE coupons SET used_count = used_count + 1 WHERE id = ?', couponId);
   }
@@ -98,7 +112,7 @@ export class MysqlCouponRepository implements ICouponRepository {
       const couponRow = await tx.get('SELECT * FROM coupons WHERE id = ? FOR UPDATE', couponId);
       if (!couponRow) return { ok: false, reason: 'NOT_FOUND' };
       const coupon = this.mapCoupon(couponRow);
-      if (coupon.expires_at && new Date(coupon.expires_at).getTime() < Date.now()) return { ok: false, reason: 'EXPIRED' };
+      if (coupon.expires_at && new Date(coupon.expires_at).getTime() <= Date.now()) return { ok: false, reason: 'EXPIRED' };
       if (coupon.coupon_type === 'single' && coupon.used_count >= coupon.max_uses) return { ok: false, reason: 'SOLD_OUT' };
       const rewards = couponToRewards(coupon);
       if (rewards.length === 0) return { ok: false, reason: 'INVALID_REWARD' };

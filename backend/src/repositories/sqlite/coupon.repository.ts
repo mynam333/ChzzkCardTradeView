@@ -77,6 +77,16 @@ export class SqliteCouponRepository implements ICouponRepository {
     return coupon;
   }
 
+  async expire(couponId: number): Promise<string | null> {
+    const now = new Date().toISOString();
+    const row = this.getDb().prepare(`
+      UPDATE coupons
+      SET expires_at = CASE WHEN julianday(expires_at) <= julianday(?) THEN expires_at ELSE ? END
+      WHERE id = ? RETURNING expires_at
+    `).get(now, now, couponId) as { expires_at: string } | undefined;
+    return row?.expires_at ?? null;
+  }
+
   async incrementUsedCount(couponId: number): Promise<void> {
     this.getDb().prepare('UPDATE coupons SET used_count = used_count + 1 WHERE id = ?').run(couponId);
   }
@@ -111,7 +121,7 @@ export class SqliteCouponRepository implements ICouponRepository {
       if (!couponRow) return { ok: false, reason: 'NOT_FOUND' };
       const coupon = this.mapCoupon(couponRow);
 
-      if (coupon.expires_at && new Date(coupon.expires_at).getTime() < Date.now()) {
+      if (coupon.expires_at && new Date(coupon.expires_at).getTime() <= Date.now()) {
         return { ok: false, reason: 'EXPIRED' };
       }
       if (coupon.coupon_type === 'single' && coupon.used_count >= coupon.max_uses) {

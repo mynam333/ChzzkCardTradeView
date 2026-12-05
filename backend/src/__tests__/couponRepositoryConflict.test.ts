@@ -38,6 +38,29 @@ describe('MysqlCouponRepository duplicate claims', () => {
     );
   });
 
+  it('reads the locked coupon before expiring it and rejects a claim in the same millisecond', async () => {
+    vi.useFakeTimers();
+    try {
+      const repository = new MysqlCouponRepository();
+      const now = new Date().toISOString();
+      const tx = { get: vi.fn(), run: vi.fn() };
+      mocks.db.transaction.mockImplementation((task) => task(tx));
+      tx.get.mockResolvedValueOnce({ expires_at: null });
+      expect(await repository.expire(24)).toBe(now);
+      expect(tx.get).toHaveBeenCalledWith(expect.stringContaining('FOR UPDATE'), 24);
+      expect(tx.run).toHaveBeenCalledWith('UPDATE coupons SET expires_at = ? WHERE id = ?', now, 24);
+
+      tx.run.mockClear();
+      tx.get.mockResolvedValue({ expires_at: now });
+      expect(await repository.redeemAtomic(24, 'user-2')).toEqual({ ok: false, reason: 'EXPIRED' });
+      vi.advanceTimersByTime(1000);
+      expect(await repository.expire(24)).toBe(now);
+      expect(tx.run).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops an atomic redemption when the coupon log already exists', async () => {
     const tx = {
       get: vi.fn().mockResolvedValue({

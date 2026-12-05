@@ -2204,7 +2204,7 @@ BEGIN
     RETURN;
   END IF;
 
-  IF c.expires_at IS NOT NULL AND c.expires_at < NOW() THEN
+  IF c.expires_at IS NOT NULL AND c.expires_at <= clock_timestamp() THEN
     RETURN QUERY SELECT FALSE, 'EXPIRED', NULL::TEXT, 0::BIGINT, NULL::BIGINT, NULL::TEXT, NULL::INTEGER, 0, '[]'::JSONB;
     RETURN;
   END IF;

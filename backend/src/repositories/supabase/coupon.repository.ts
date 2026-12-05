@@ -52,6 +52,19 @@ export class SupabaseCouponRepository implements ICouponRepository {
     return { ...(data as Coupon), rewards: parseCouponRewards((data as any).rewards ?? rewardsToJson(rewards)) };
   }
 
+  async expire(couponId: number): Promise<string | null> {
+    const client = this.getClient();
+    const now = new Date().toISOString();
+    const updated = await client.from('coupons').update({ expires_at: now })
+      .eq('id', couponId).or(`expires_at.is.null,expires_at.gt.${now}`).select('expires_at').maybeSingle();
+    if (updated.error) throw updated.error;
+    if (updated.data) return updated.data.expires_at;
+
+    const existing = await client.from('coupons').select('expires_at').eq('id', couponId).maybeSingle();
+    if (existing.error) throw existing.error;
+    return existing.data?.expires_at ?? null;
+  }
+
   async incrementUsedCount(couponId: number): Promise<void> {
     const { data } = await this.getClient()
       .from('coupons')

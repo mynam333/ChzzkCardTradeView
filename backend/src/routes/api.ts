@@ -45,7 +45,7 @@ import {
   resetUserStatusMessage,
   getUserPointAudit
 } from '../controllers/adminController';
-import { claimCoupon, createCoupon } from '../controllers/couponController';
+import { claimCoupon, createCoupon, expireCoupon } from '../controllers/couponController';
 import {
   createAnnouncement,
   getAnnouncements,
@@ -755,6 +755,7 @@ router.post('/titles/subscriptions/sync', authMiddleware, banCheckMiddleware, sy
 
 // 쿠폰 발급 및 목록/사용현황 조회
 router.post('/admin/coupons', authMiddleware, adminMiddleware, createCoupon);
+router.post('/admin/coupons/:id/expire', authMiddleware, adminMiddleware, expireCoupon);
 router.get('/admin/coupons', authMiddleware, adminMiddleware, getCoupons);
 
 // 공지사항 작성

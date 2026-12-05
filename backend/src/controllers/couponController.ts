@@ -192,6 +192,20 @@ export const createCoupon = async (req: Request, res: Response) => {
   }
 };
 
+export const expireCoupon = async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return res.status(400).json({ message: '쿠폰 번호가 올바르지 않습니다.' });
+  }
+  try {
+    const expiresAt = await couponRepository.expire(id);
+    if (!expiresAt) return res.status(404).json({ message: '쿠폰을 찾을 수 없습니다.' });
+    return res.json({ id, expires_at: expiresAt });
+  } catch (err: any) {
+    return res.status(500).json({ message: '쿠폰 만료 처리에 실패했습니다.', details: IS_PRODUCTION ? undefined : err.message });
+  }
+};
+
 /**
  * 2. 쿠폰 사용 (Claim / Redeem)
  */
@@ -215,7 +229,7 @@ export const claimCoupon = async (req: AuthenticatedRequest, res: Response) => {
 
     // 만료 기한 확인
     if (coupon.expires_at) {
-      if (new Date(coupon.expires_at).getTime() < Date.now()) {
+      if (new Date(coupon.expires_at).getTime() <= Date.now()) {
         return res.status(410).json({ error: 'Gone', message: '사용 기간이 만료된 쿠폰입니다.' });
       }
     }

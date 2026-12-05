@@ -355,6 +355,8 @@ export interface IStreamerRepository {
 export interface ICouponRepository {
   findByCode(code: string): Promise<Coupon | null>;
   create(coupon: Coupon): Promise<Coupon>;
+  /** Return the effective expiration time, or null if the coupon does not exist. */
+  expire(couponId: number): Promise<string | null>;
   incrementUsedCount(couponId: number): Promise<void>;
   findAll(): Promise<Coupon[]>;
   checkCouponRedeemed(couponId: number, userId: string): Promise<boolean>;
