@@ -1,6 +1,6 @@
+import { notifyCardDeletionHolders } from '../services/cardDeletionNotifications';
 import cron from 'node-cron';
 import { streamerRepository } from '../repositories';
-import { sendPushToUser } from '../controllers/pushController';
 import type { Streamer, StreamerScheduleResult } from '../repositories/interfaces';
 import {
   fetchChzzkChannelProfile,
@@ -19,7 +19,6 @@ import {
   formatCardDeletionCompensationSummary
 } from '../services/cardDeletionCompensation';
 import { settleStreamerCardDeletion } from '../services/cardDeletionSettlement';
-import { createRealtimeNotification } from '../services/notificationDelivery';
 
 // 스케줄러 실행 주기(분). 크론 '*/2 * * * *'와 일치해야 방송 시간 누적이 정확합니다.
 const SCHEDULE_INTERVAL_MINUTES = 2;
@@ -83,20 +82,12 @@ const isThreeMonthsInactive = (lastLiveAt?: string | null): boolean => {
 const rewardHoldersAndDeleteStreamer = async (streamer: Streamer, reason: 'inactive' | 'not_found', lastLiveAt?: string) => {
   const compensation = await settleStreamerCardDeletion(streamer);
 
-  for (const userCompensation of compensation.users) {
-    const title = '보유 카드 삭제 및 보상 지급';
+  await notifyCardDeletionHolders(compensation.users, 'shop', userCompensation => {
     const reward = formatCardDeletionCompensationReward(userCompensation);
-    const body = reason === 'not_found'
+    return reason === 'not_found'
       ? `'${streamer.name}' 카드 정보를 더 이상 불러올 수 없어 보유 카드 ${userCompensation.deleted_count.toLocaleString()}장이 정리되었고 ${reward}이 지급되었습니다.`
       : `'${streamer.name}' 카드가 최근 방송 없음으로 정리되어 보유 카드 ${userCompensation.deleted_count.toLocaleString()}장이 삭제되었고 ${reward}이 지급되었습니다.`;
-    sendPushToUser(userCompensation.user_id, title, body, '/shop').catch(() => { /* 푸시 실패는 정산을 되돌리지 않습니다. */ });
-    createRealtimeNotification({
-      user_id: userCompensation.user_id,
-      title,
-      body,
-      link: 'shop'
-    }).catch(() => { /* 알림 실패는 정리 작업을 막지 않음 */ });
-  }
+  });
 
   console.log(
     `[LiveStatusScheduler] 스트리머 삭제: ${streamer.name}(${streamer.channel_id}), ` +

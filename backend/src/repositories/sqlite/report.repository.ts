@@ -22,8 +22,13 @@ export class SqliteReportRepository implements IReportRepository {
     return getSqliteDb();
   }
 
-  async findAll(): Promise<CardReport[]> {
-    const rows = this.getDb().prepare('SELECT * FROM card_reports ORDER BY id DESC').all();
+  async findAll(filter?: { pending: true; channelId?: string }): Promise<CardReport[]> {
+    const conditions = filter ? ["status = 'pending'"] : [];
+    if (filter?.channelId) conditions.push('channel_id = ?');
+    const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : '';
+    const query = 'SELECT * FROM card_reports' + where + ' ORDER BY id DESC';
+    const params = filter?.channelId ? [filter.channelId] : [];
+    const rows = this.getDb().prepare(query).all(...params);
     return rows.map((row: any) => ({
       id: row.id,
       reporter_id: row.reporter_id,

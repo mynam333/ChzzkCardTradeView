@@ -1,8 +1,7 @@
+import { notifyCardDeletionHolders } from '../services/cardDeletionNotifications';
 import { settleStreamerCardDeletion } from '../services/cardDeletionSettlement';
 import { formatCardDeletionCompensationBody } from '../services/cardDeletionCompensation';
-import { createRealtimeNotification } from '../services/notificationDelivery';
 import { clearDrawPoolCache, clearUserCardsInFlight } from './playController';
-import { sendPushToUser } from './pushController';
 import { Response } from 'express';
 import { streamerRepository } from '../repositories';
 import { getDbMode } from '../services/db';
@@ -147,13 +146,8 @@ export const deleteOwnStreamerCard = async (req: AuthenticatedRequest, res: Resp
       preventReregistration: true, blockedBy: channelId, blockReason: '스트리머 본인 카드 삭제'
     });
     clearDrawPoolCache();
-    for (const owner of result.users) {
-      clearUserCardsInFlight(owner.user_id);
-      const title = '보유 카드 삭제 및 보상 지급';
-      const body = formatCardDeletionCompensationBody(streamer.name, owner);
-      sendPushToUser(owner.user_id, title, body, '/inventory').catch(() => undefined);
-      createRealtimeNotification({ user_id: owner.user_id, title, body, link: 'inventory' }).catch(() => undefined);
-    }
+    for (const owner of result.users) clearUserCardsInFlight(owner.user_id);
+    await notifyCardDeletionHolders(result.users, 'inventory', owner => formatCardDeletionCompensationBody(streamer.name, owner));
     const { users, ...summary } = result;
     return res.status(200).json({ message: '본인 카드를 삭제했습니다.', ...summary });
   } catch (err: any) {

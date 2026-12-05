@@ -22,12 +22,11 @@ export class SupabaseReportRepository implements IReportRepository {
     return getSupabaseClient();
   }
 
-  async findAll(): Promise<CardReport[]> {
-    const { data, error } = await this.getClient()
-      .from('card_reports')
-      .select('*')
-      .order('id', { ascending: false });
-
+  async findAll(filter?: { pending: true; channelId?: string }): Promise<CardReport[]> {
+    let query = this.getClient().from('card_reports').select('*');
+    if (filter) query = query.eq('status', 'pending');
+    if (filter?.channelId) query = query.eq('channel_id', filter.channelId);
+    const { data, error } = await query.order('id', { ascending: false });
     if (error) throw error;
     return (data || []) as CardReport[];
   }

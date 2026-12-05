@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import postgres from 'postgres';
 import mysql from 'mysql2/promise';
-import { MysqlDb } from '../services/mysqlDb';
+import { getMysqlQueryStats, MysqlDb } from '../services/mysqlDb';
 import { PostgresDb } from '../services/postgresDb';
 import { MysqlUserCardRepository } from '../repositories/mysql/userCard.repository';
+import { verifyBulkSale } from './fixtures/bulkSale';
 
 const state = vi.hoisted(() => ({ db: null as PostgresDb | MysqlDb | null, dialect: 'postgres' }));
 vi.mock('../services/db', () => ({
@@ -31,10 +32,13 @@ describe.skipIf(!fixture)('PostgreSQL Lite economy, direct adapter and RPC', () 
     await client.unsafe("INSERT INTO users(id,username,ticket_fragments) VALUES ('holder','holder',2),('channel','channel',0)");
     await client.unsafe("INSERT INTO streamers(channel_id,name) VALUES ('channel','channel')");
     await client.unsafe("INSERT INTO user_cards(user_id,channel_id,serial_number,star) SELECT 'holder','channel',i,0 FROM generate_series(1,12)i");
-  });
+  }, 60_000);
   afterAll(async () => {
     if (client) await client.end();
     if (admin) { await admin.unsafe(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); }
+  }, 60_000);
+  it('sells exact eligible cards across groups and rolls back a bulk shortage', async () => {
+    await verifyBulkSale(state.db!, cards);
   });
   it('serializes simultaneous replay, independent sales, upgrade and deletion with a stale draw', async () => {
     const item = [{channelId:'channel',star:0,count:2}];
@@ -55,6 +59,62 @@ describe.skipIf(!fixture)('PostgreSQL Lite economy, direct adapter and RPC', () 
     expect(await cards.sellCardsAtomic('holder','same',item)).toEqual(a);
     const [stale] = await client.unsafe("SELECT reason FROM draw_card_atomic('holder','channel',10,now(),now())");
     expect(stale.reason).toBe('CHANNEL_NOT_FOUND');
+  });
+  it('credits and audits the final version of a card when an inventory change is committing', async () => {
+    await client.unsafe("INSERT INTO users(id,username) VALUES ('previous','previous'),('current','current')");
+    await client.unsafe("INSERT INTO streamers(channel_id,name) VALUES ('changing','changing')");
+    await client.unsafe("INSERT INTO user_cards(user_id,channel_id,serial_number) VALUES ('previous','changing',1)");
+    const [item] = await client.unsafe("INSERT INTO shop_items(type,name,price) VALUES ('border','special',0) RETURNING id");
+    const writer = await client.reserve();
+    await writer.unsafe('BEGIN');
+    await writer.unsafe("UPDATE user_cards SET user_id='current', star=4, border_item_id=$1 WHERE channel_id='changing'", [item.id]);
+    const [backend] = await writer.unsafe('SELECT pg_backend_pid() AS pid');
+    const deletion = settleStreamerCardDeletion({ channel_id:'changing' } as any);
+    try {
+      await vi.waitFor(async () => {
+        const [state] = await client.unsafe(`SELECT EXISTS (
+          SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))
+        ) AS blocked`, [backend.pid]);
+        expect(state.blocked).toBe(true);
+      });
+    } finally {
+      await writer.unsafe('COMMIT');
+      writer.release();
+    }
+    expect((await deletion).users).toEqual([
+      { user_id:'current', deleted_count:1, fragments_earned:5, tickets_granted:1, ticket_fragments:2 }
+    ]);
+    expect(await client.unsafe("SELECT user_id, asset_type, star, item_id FROM asset_event_logs WHERE channel_id='changing' AND action='delete' ORDER BY asset_type"))
+      .toEqual([{ user_id:'current', asset_type:'card', star:4, item_id:null },
+                { user_id:'current', asset_type:'cosmetic', star:4, item_id:item.id }]);
+  });
+  it('conserves balances when separate streamers are deleted for the same holders', async () => {
+    await client.unsafe("INSERT INTO users(id,username,ticket_fragments) SELECT 'shared'||i,'shared'||i,2 FROM generate_series(1,300)i");
+    await client.unsafe("INSERT INTO streamers(channel_id,name) VALUES ('set-a','set-a'),('set-b','set-b')");
+    await client.unsafe(`INSERT INTO user_cards(user_id,channel_id,serial_number,star)
+      SELECT 'shared'||i, channel, i, 1 FROM generate_series(1,300)i CROSS JOIN (VALUES ('set-a'),('set-b')) s(channel)`);
+    const results = await Promise.all(['set-a','set-b'].map(channel_id => settleStreamerCardDeletion({ channel_id } as any)));
+    expect(results.map(r => r.cards_removed)).toEqual([300,300]);
+    const [balances] = await client.unsafe(`SELECT COUNT(*)::int AS correct FROM users WHERE id LIKE 'shared%'
+      AND ticket_fragments = 0 AND bonus_free_draw_tickets = 2`);
+    expect(balances.correct).toBe(300);
+  });
+  it('rolls back every reward and audit if one target card cannot be removed', async () => {
+    await client.unsafe("INSERT INTO users(id,username) VALUES ('guarded','guarded')");
+    await client.unsafe("INSERT INTO streamers(channel_id,name) VALUES ('guarded','guarded')");
+    await client.unsafe("INSERT INTO user_cards(user_id,channel_id,serial_number) VALUES ('guarded','guarded',1),('guarded','guarded',2)");
+    await client.unsafe(`CREATE FUNCTION skip_guarded_card() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RETURN NULL; END $$;
+      CREATE TRIGGER skip_guarded_card BEFORE DELETE ON user_cards FOR EACH ROW
+        WHEN (OLD.channel_id = 'guarded' AND OLD.serial_number = 2) EXECUTE FUNCTION skip_guarded_card()`);
+    await expect(settleStreamerCardDeletion({ channel_id:'guarded' } as any, { preventReregistration:true }))
+      .rejects.toThrow('CARD_SETTLEMENT_MISMATCH');
+    expect(await client.unsafe(`SELECT
+      (SELECT COUNT(*)::int FROM user_cards WHERE channel_id='guarded') AS cards,
+      (SELECT COUNT(*)::int FROM asset_event_logs WHERE channel_id='guarded') AS events,
+      (SELECT COUNT(*)::int FROM streamer_registration_blocks WHERE channel_id='guarded') AS blocks,
+      ticket_fragments, bonus_free_draw_tickets FROM users WHERE id='guarded'`))
+      .toEqual([{ cards:2, events:0, blocks:0, ticket_fragments:0, bonus_free_draw_tickets:0 }]);
   });
   it('draws with reset tickets, bonus tickets and points through the RPC, and applies fuse cosmetics', async () => {
     await client.unsafe("INSERT INTO users(id,username,point,free_draw_tickets,bonus_free_draw_tickets,last_free_draw) VALUES ('rpc','rpc',80,1,1,'2099-01-01')");
@@ -124,10 +184,16 @@ describe.skipIf(!mysqlFixture)('MySQL Lite economy', () => {
     await admin.query("INSERT INTO users(id,username,ticket_fragments) VALUES ('holder','holder',2),('channel','channel',0)");
     await admin.query("INSERT INTO streamers(channel_id,name,lifecycle_id) VALUES ('channel','channel','life')");
     await admin.query("INSERT INTO user_cards(user_id,channel_id,serial_number,star) VALUES ('holder','channel',1,0),('holder','channel',2,0),('holder','channel',3,5)");
-  });
+  }, 60_000);
   afterAll(async () => {
     if(pool) await pool.end();
     if(admin) { await admin.query(`DROP DATABASE ${name}`); await admin.end(); }
+  }, 60_000);
+  it('sells exact eligible cards across chunks and rolls back a late shortage', async () => {
+    const queriesBefore = getMysqlQueryStats().totalQueries;
+    await verifyBulkSale(state.db!, new MysqlUserCardRepository());
+    // Includes setup, first-use schema checks, a failed sale, a success, a replay and audit reads.
+    expect(getMysqlQueryStats().totalQueries - queriesBefore).toBeLessThan(100);
   });
   it('applies concurrent sale retries and star-based forced compensation once', async () => {
     const repo = new MysqlUserCardRepository();
@@ -136,10 +202,14 @@ describe.skipIf(!mysqlFixture)('MySQL Lite economy', () => {
     expect(a).toEqual({fragments_earned:1,tickets_granted:1,ticket_fragments:0});
     expect(a).toEqual(b);
     const snapshot = {channel_id:'channel',name:'channel',lifecycle_id:'life'} as any;
+    const itemId = (await state.db!.run("INSERT INTO shop_items(type,name,price) VALUES ('border','frame',0)")).insertId;
+    await state.db!.run("UPDATE user_cards SET border_item_id=?, is_locked=1 WHERE channel_id='channel' AND serial_number=3", itemId);
     expect(await settleStreamerCardDeletion(snapshot,{preventReregistration:true,blockedBy:'channel'}))
       .toMatchObject({cards_removed:2,total_fragments_earned:7,total_free_draw_tickets_granted:2});
     expect(await repo.sellCardsAtomic('holder','retry',item)).toEqual(a);
     expect(await state.db!.get("SELECT ticket_fragments,bonus_free_draw_tickets FROM users WHERE id='holder'"))
       .toEqual({ticket_fragments:1,bonus_free_draw_tickets:3});
+    expect(await state.db!.get("SELECT item_id, star, serial_number FROM asset_event_logs WHERE channel_id='channel' AND asset_type='cosmetic' AND action='delete'"))
+      .toEqual({item_id:itemId, star:null, serial_number:null});
   });
 });

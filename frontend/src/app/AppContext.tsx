@@ -2,7 +2,8 @@
 
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { API_BASE_URL, apiFetch, isAuthed, setAuthFlag, clearAuthFlag } from '@/lib/api';
+import { API_BASE_URL, apiFetch, isAuthed, setAuthFlag, clearAuthFlag, invalidateSessionRequests } from '@/lib/api';
+import { createSessionRefresh, readSessionUser, type SessionUser } from '@/lib/sessionRefresh';
 import { normalizeImageBlindKey } from '@/lib/imageBlind';
 import { getRealtimeTopicsForPathname } from '@/lib/realtimeTopics';
 import {
@@ -20,7 +21,6 @@ import { Toaster, toast as sonnerToast } from 'sonner';
 import { AlertModal } from './AlertModal';
 import { EasterEggProvider } from './EasterEggProvider';
 import { CheckCircle, AlertTriangle, XCircle, Info, X } from 'lucide-react';
-import type { UserTitle } from '@/lib/types';
 
 export type TabId = 'main' | 'shop' | 'inventory' | 'achievements' | 'friends' | 'my-info' | 'admin' | 'arcade';
 type ShopSubTabId = 'gacha_shop';
@@ -523,28 +523,7 @@ interface AppContextType {
   toggleTheme: () => void;
   activeTab: TabId;
   setActiveTab: (tab: TabId) => void;
-  user: {
-    id: string;
-    username: string;
-    avatarUrl: string;
-  role: 'USER' | 'ADMIN';
-  statusMessage?: string | null;
-    titles: UserTitle[];
-    ownedTitles: UserTitle[];
-    point: number;
-    lastFreeDraw: string | null;
-    freeDrawTickets: number;
-    bonusFreeDrawTickets: number;
-    ticketFragments: number;
-    freeDrawMaxStack: number;
-    representativeCardChannelId: string | null;
-    representativeCardStar: number | null;
-    drawCost: number;
-    freeDrawInterval: number;
-    isFreeDrawEligible: boolean;
-    nextFreeDrawAt: string | null;
-    interactionRestrictedUntil: string | null;
-  } | null;
+  user: SessionUser | null;
   authLoading: boolean;
   setUser: React.Dispatch<React.SetStateAction<AppContextType['user']>>;
   logout: () => void;
@@ -593,8 +572,9 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
     router.push(route);
   }, [activeTab, router]);
 
-  const [user, setUser] = useState<AppContextType['user']>(null);
+  const [user, setUserState] = useState<AppContextType['user']>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [sessionUnavailable, setSessionUnavailable] = useState(false);
   const [analyticsLocationKey, setAnalyticsLocationKey] = useState('');
   // 이벤트 핸들러 클로저에서 최신 user를 참조하기 위한 ref
   const userRef = useRef<AppContextType['user']>(null);
@@ -814,54 +794,44 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
 
   const askedPushRef = useRef(false);
 
-  const refreshUserData = React.useCallback(async (showLoading = false) => {
-    if (showLoading || !userRef.current) {
-      setAuthLoading(true);
-    }
-    try {
-      const response = await apiFetchWithTimeout('/users/me');
-      if (response.ok) {
-        const data = await response.json();
-        setAuthFlag();
-        setUser({
-          id: data.id,
-          username: data.username,
-          avatarUrl: data.avatarUrl,
-          role: data.role,
-          statusMessage: data.statusMessage ?? null,
-          titles: data.titles || [],
-          ownedTitles: data.ownedTitles || data.titles || [],
-          point: data.point,
-          lastFreeDraw: data.lastFreeDraw,
-          freeDrawTickets: data.freeDrawTickets ?? 0,
-          ticketFragments: data.ticketFragments ?? 0,
-          bonusFreeDrawTickets: data.bonusFreeDrawTickets ?? 0,
-          freeDrawMaxStack: data.freeDrawMaxStack ?? 1,
-          representativeCardChannelId: data.representativeCardChannelId ?? null,
-          representativeCardStar: data.representativeCardStar ?? null,
-          drawCost: data.drawCost ?? 10000,
-          freeDrawInterval: data.freeDrawInterval ?? 24,
-          isFreeDrawEligible: !!data.isFreeDrawEligible,
-          nextFreeDrawAt: data.nextFreeDrawAt ?? null,
-          interactionRestrictedUntil: data.interactionRestrictedUntil ?? null
-        });
-      } else if (response.status === 401) {
-        clearAuthFlag();
-        setUser(null);
-      }
-    } catch (e) {
-      console.warn('[AppContext] 유저 세션 갱신 실패:', e);
-    } finally {
-      setAuthLoading(false);
-    }
+  const applySession = React.useCallback((value: SessionUser | null, replace = false) => {
+    if (replace || userRef.current?.id !== value?.id) invalidateSessionRequests();
+    userRef.current = value;
+    setUserState(value);
+    if (value) setAuthFlag();
+    else clearAuthFlag();
+    setSessionUnavailable(false);
+    setAuthLoading(false);
   }, []);
+  const [sessionRefresh] = useState(() => createSessionRefresh(readSessionUser, applySession, () => {
+    setSessionUnavailable(true);
+    setAuthLoading(!userRef.current);
+  }));
+  const setUser: AppContextType['setUser'] = React.useCallback((value) => {
+    if (typeof value === 'function') {
+      setUserState(value);
+      return;
+    }
+    sessionRefresh.cancel();
+    applySession(value, true);
+  }, [applySession, sessionRefresh]);
+
+  const refreshUserData = React.useCallback((showLoading = false) => {
+    if (showLoading) setAuthLoading(true);
+    return sessionRefresh.refresh();
+  }, [sessionRefresh]);
 
   useEffect(() => {
     askedPushRef.current = false;
   }, [user?.id]);
 
+  const isOAuthCallback = pathname === '/auth/chzzk/callback';
   useEffect(() => {
-    refreshUserData();
+    if (!isOAuthCallback) void refreshUserData();
+    return () => sessionRefresh.cancel();
+  }, [isOAuthCallback, refreshUserData, sessionRefresh]);
+
+  useEffect(() => {
     registerServiceWorker();
 
     const handleBanned = (e: Event) => {
@@ -893,7 +863,7 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
       window.removeEventListener('chikapo-user-banned', handleBanned);
       window.removeEventListener('chikapo-maintenance-triggered', handleMaintenance);
     };
-  }, [refreshUserData, router]);
+  }, [router, setUser]);
 
   useEffect(() => {
     if (!user || askedPushRef.current || !isPushSupported() || Notification.permission === 'denied') return;
@@ -916,19 +886,27 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
     };
   }, [user?.id]);
 
-  const logout = React.useCallback(() => {
-    trackFeatureEvent('chikapo_logout', {
-      source_tab: activeTab
-    }, userRef.current);
-    apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
-    clearAuthFlag();
-    setUser(null);
-    setActiveTab('main');
-    toast('로그아웃되었습니다.', 'info');
-  }, [activeTab, setActiveTab, toast]);
+  const logoutPending = useRef(false);
+  const logout = React.useCallback(async () => {
+    if (logoutPending.current) return;
+    logoutPending.current = true;
+    try {
+      const result = await apiFetchWithTimeout('/auth/logout', { method: 'POST' });
+      if (!result.ok) throw new Error('Logout failed');
+      trackFeatureEvent('chikapo_logout', { source_tab: activeTab }, userRef.current);
+      setUser(null);
+      setActiveTab('main');
+      toast('로그아웃되었습니다.', 'info');
+    } catch {
+      toast('로그아웃을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.', 'error');
+      void refreshUserData();
+    } finally {
+      logoutPending.current = false;
+    }
+  }, [activeTab, refreshUserData, setActiveTab, setUser, toast]);
 
   const updatePoints = React.useCallback(async (diff: number) => {
-    setUser((prev) => prev
+    setUserState((prev) => prev
       ? { ...prev, point: Math.max(0, prev.point + diff) }
       : prev
     );
@@ -1049,7 +1027,7 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
     !isMaintenanceBypassRoute;
   const isInitializing =
     maintenanceActive === null ||
-    authLoading ||
+    (authLoading && !isOAuthCallback && !isMaintenanceRoute) ||
     isMaintenanceBlocked;
 
   const appContextValue = React.useMemo<AppContextType>(() => ({
@@ -1089,6 +1067,7 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
     refreshImageBlinds,
     refreshUserData,
     setActiveTab,
+    setUser,
     theme,
     toast,
     toggleTheme,
@@ -1119,8 +1098,13 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
                     치카포 Lite
                   </h1>
                   <p className="rounded-full border border-primary/15 bg-card/70 px-4 py-1.5 text-[11px] font-bold tracking-wide text-muted-foreground shadow-sm backdrop-blur">
-                    치지직 카드 포럼을 불러오는 중입니다...
+                    {sessionUnavailable ? '서버 연결이 지연되어 로그인 상태를 다시 확인하고 있습니다.' : '치지직 카드 포럼을 불러오는 중입니다...'}
                   </p>
+                  {sessionUnavailable && (
+                    <button type="button" className="text-sm font-semibold text-primary underline" onClick={() => void refreshUserData()}>
+                      지금 다시 확인
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

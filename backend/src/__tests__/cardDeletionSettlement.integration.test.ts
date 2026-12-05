@@ -9,6 +9,7 @@ import { deleteOwnStreamerCard } from '../controllers/streamerController';
 import { addUserImageBlind } from '../services/userImageBlindService';
 import { reportStreamerCard } from '../controllers/reportController';
 import { drawCard, drawCards, pickUniformStreamer } from '../controllers/playController';
+import { verifyBulkSale } from './fixtures/bulkSale';
 
 vi.mock('../controllers/pushController', () => ({
   sendPushToUser: vi.fn().mockResolvedValue(undefined), sendPushToAdmins: vi.fn().mockResolvedValue(undefined)
@@ -42,6 +43,16 @@ function response() {
 }
 
 describe('Lite sale settlement', () => {
+  it('logs exact cards in bulk and releases the temporary selection after rollback or replay', async () => {
+    const prepared = vi.spyOn(db, 'prepare');
+    await verifyBulkSale({
+      run: sql => db.prepare(sql).run(),
+      all: sql => db.prepare(sql).all()
+    }, userCardRepository);
+    const cardLogInserts = prepared.mock.calls.filter(([sql]) => /INSERT(?: OR IGNORE)? INTO asset_event_logs/i.test(sql));
+    expect(cardLogInserts).toHaveLength(1);
+    expect(db.prepare("SELECT name FROM sqlite_temp_master WHERE name='card_sale_picks'").all()).toEqual([]);
+  });
   it.each([[0, 3, 1, 0], [1, 3, 1, 1], [2, 4, 2, 0], [2, 3, 1, 2]])(
     'carries %i plus %i cards into %i tickets with %i remaining', async (before, count, tickets, left) => {
       db.prepare("UPDATE users SET ticket_fragments = ?, bonus_free_draw_tickets = 99 WHERE id = 'registrar'").run(before);
@@ -87,6 +98,25 @@ describe('Lite channel deletion and reports', () => {
     const current = (await streamerRepository.findById('channel'))!;
     expect((await settleStreamerCardDeletion(current)).total_fragments_earned).toBe(2);
     expect(balance('registrar')).toMatchObject({ ticket_fragments:2,bonus_free_draw_tickets:2 });
+  });
+  it('records the locked card and each equipped item with its original audit identity', async () => {
+    card('registrar', 17, 4, true);
+    const frame = Number(db.prepare("INSERT INTO shop_items(type,name,price) VALUES ('border','frame',0)").run().lastInsertRowid);
+    const effect = Number(db.prepare("INSERT INTO shop_items(type,name,price) VALUES ('name_effect','effect',0)").run().lastInsertRowid);
+    db.prepare('UPDATE user_cards SET border_item_id=?, name_effect_item_id=?').run(frame, effect);
+    const { id } = db.prepare('SELECT id FROM user_cards').get() as { id:number };
+    const original = (await streamerRepository.findById('channel'))!;
+    const result = await settleStreamerCardDeletion(original);
+    expect(result).toMatchObject({ cards_removed:1, total_fragments_earned:5 });
+    const events = db.prepare(`SELECT event_key, item_id, serial_number, star, metadata FROM asset_event_logs
+      WHERE source_type='admin_streamer_delete' AND user_id='registrar' AND card_id=? ORDER BY id`).all(id);
+    const key = `streamer-card-delete:channel:card:${id}`;
+    const metadata = JSON.stringify({ settlement_key:original.lifecycle_id });
+    expect(events).toEqual([
+      { event_key:key, item_id:null, serial_number:17, star:4, metadata },
+      { event_key:key + ':cosmetic:' + frame, item_id:frame, serial_number:null, star:null, metadata },
+      { event_key:key + ':cosmetic:' + effect, item_id:effect, serial_number:null, star:null, metadata }
+    ]);
   });
   it('rolls back compensation, registration block, card and cosmetic events on failure', async () => {
     card('registrar',1,5,true);

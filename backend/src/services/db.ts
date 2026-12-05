@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import fs from 'fs';
+import { createHash } from 'node:crypto';
 import path from 'path';
 import { ensureParentDirectory, getSqliteDbPath } from './storagePaths';
 import { createMysqlDb, MysqlDb } from './mysqlDb';
@@ -1351,6 +1352,8 @@ export const ensurePostgresCompatibilityMigrations = async (db: PostgresDb) => {
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_cards_user_locked ON user_cards (user_id, is_locked)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_cards_channel_star_visible ON user_cards (channel_id, star, is_hidden)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_cards_channel_serial ON user_cards (channel_id, serial_number)');
+  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_listings_card ON market_listings (user_card_id)');
+  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_card_reports_channel ON card_reports (channel_id)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_cards_unlocked_user_channel_id ON user_cards (user_id, channel_id, id) WHERE is_locked IS NOT TRUE');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_cards_user_inventory_order ON user_cards (user_id, favorite_order, id DESC)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_cards_user_favorite_max ON user_cards (user_id, favorite_order DESC) WHERE favorite_order IS NOT NULL');
@@ -1398,6 +1401,56 @@ export const ensurePostgresCompatibilityMigrations = async (db: PostgresDb) => {
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_minigame_sessions_user_game_status_created ON minigame_sessions (user_id, game_type, status, created_at DESC)');
 };
 
+// All processes in a release use the same emitted migration and base schema.
+const compatibilityHash = createHash('sha256').update(ensurePostgresCompatibilityMigrations.toString()).digest('hex');
+const compatibilityKey = 'postgres_compatibility_revision';
+
+const readCompatibilityRevision = async (db: PostgresDb) => {
+  try {
+    const row = await db.get<{ installed: string | null; base: string | null }>(`
+      SELECT (SELECT value FROM system_configs WHERE key = ?) AS installed,
+             (SELECT value::jsonb ->> 'base' FROM system_configs WHERE key = 'postgres_release_schema_v1') AS base
+    `, compatibilityKey);
+    const revision = compatibilityHash + ':' + (row?.base || '');
+    return { revision, ready: row?.installed === revision };
+  } catch (error: any) {
+    if (error.code === '42P01') return { revision: null, ready: false };
+    throw error;
+  }
+};
+
+export const preparePostgresCompatibility = async (db: PostgresDb): Promise<void> => {
+  if ((await readCompatibilityRevision(db)).ready) return;
+
+  // Keep the advisory lock and the concurrent index builds on a single connection,
+  // including when a worker is configured with a pool of one.
+  await db.withReservedConnection(async connection => {
+    const lockKey = "hashtext(current_schema()), hashtext('chikapo-postgres-compatibility')";
+    // A blocked advisory-lock statement can retain a snapshot and stall a concurrent index build.
+    const acquire = () => connection.get<{ locked: boolean; previous_timeout: string }>(
+      `SELECT pg_try_advisory_lock(${lockKey}) AS locked, current_setting('lock_timeout') AS previous_timeout`
+    );
+    let settings = await acquire();
+    while (!settings?.locked) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      settings = await acquire();
+    }
+    try {
+      const { revision, ready } = await readCompatibilityRevision(connection);
+      if (ready) return;
+      await connection.query("SET lock_timeout = '2s'");
+      await ensurePostgresCompatibilityMigrations(connection);
+      if (revision) await connection.query(`
+        INSERT INTO system_configs (key, value) VALUES (?, ?)
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+      `, [compatibilityKey, revision]);
+    } finally {
+      await connection.query(`SELECT pg_advisory_unlock(${lockKey}), set_config('lock_timeout', ?, false)`,
+        [settings.previous_timeout]);
+    }
+  });
+};
+
 /**
  * 데이터베이스 연결 상태를 감지하고 모드를 초기화합니다.
  */
@@ -1423,7 +1476,7 @@ export const initDatabaseConnection = async (
     mysqlDb = createPostgresDb();
     await mysqlDb.get('SELECT 1 AS ok');
     if (runCompatibilityMigrations) {
-      await ensurePostgresCompatibilityMigrations(mysqlDb as PostgresDb);
+      await preparePostgresCompatibility(mysqlDb as PostgresDb);
     }
     dbMode = 'MYSQL';
     sqlDialect = 'postgres';
@@ -2119,6 +2172,8 @@ export const initDatabaseConnection = async (
         console.error('[DB Migration] market_listings UNIQUE 제약 변경 실패:', e);
       }
       sqliteDb.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_market_listings_pending_card ON market_listings(user_card_id) WHERE status = 'PENDING';`);
+      // A legacy market_listings rebuild above drops the original indexes.
+      sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_market_listings_card ON market_listings(user_card_id)');
       sqliteDb.exec(`CREATE TABLE IF NOT EXISTS market_transaction_audit_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         audit_key TEXT NOT NULL UNIQUE,

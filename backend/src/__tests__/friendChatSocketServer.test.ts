@@ -66,7 +66,8 @@ vi.mock('../repositories', () => ({
   userRepository: { findById: mocks.findUser, findByIds: mocks.findUsers }
 }));
 
-vi.mock('../services/authSessionService', () => ({
+vi.mock('../services/authSessionService', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/authSessionService')>(),
   verifyAuthSessionToken: mocks.verifySession,
   verifyAuthSessionTokens: mocks.verifySessions
 }));
@@ -100,6 +101,7 @@ vi.mock('../services/friendChatService', () => ({
   sendChatMessage: mocks.sendChatMessage
 }));
 
+import { InvalidAuthSessionError } from '../services/authSessionService';
 import { attachFriendChatSocketServer } from '../services/friendChatSocketServer';
 
 const baseUser = (id: string, overrides: Record<string, unknown> = {}) => ({
@@ -134,8 +136,9 @@ const roomRow = {
   can_send: true
 };
 
-const openSocket = (port: number, userId: string): Promise<WebSocket> => new Promise((resolve, reject) => {
-  const token = jwt.sign({ id: userId }, 'friend-chat-socket-test-secret', { expiresIn: '1h' });
+const signChatToken = (userId: string) => jwt.sign({ id: userId }, 'friend-chat-socket-test-secret', { expiresIn: '1h' });
+
+const openSocket = (port: number, userId: string, token = signChatToken(userId)): Promise<WebSocket> => new Promise((resolve, reject) => {
   const socket = new WebSocket(`ws://127.0.0.1:${port}/chat`, {
     headers: {
       Cookie: `chikapo_session=${token}`,
@@ -146,8 +149,7 @@ const openSocket = (port: number, userId: string): Promise<WebSocket> => new Pro
   socket.once('error', reject);
 });
 
-const rejectedUpgradeStatus = (port: number, userId: string): Promise<number | undefined> => new Promise((resolve, reject) => {
-  const token = jwt.sign({ id: userId }, 'friend-chat-socket-test-secret', { expiresIn: '1h' });
+const rejectedUpgradeStatus = (port: number, userId: string, token = signChatToken(userId)): Promise<number | undefined> => new Promise((resolve, reject) => {
   const socket = new WebSocket(`ws://127.0.0.1:${port}/chat`, {
     headers: {
       Cookie: `chikapo_session=${token}`,
@@ -259,13 +261,22 @@ describe('friend chat WebSocket security boundaries', () => {
     mocks.verifySession.mockImplementation(() => new Promise(() => {}));
     const startedAt = Date.now();
 
-    await expect(rejectedUpgradeStatus(port, 'user-a')).resolves.toBe(401);
+    await expect(rejectedUpgradeStatus(port, 'user-a')).resolves.toBe(503);
     expect(Date.now() - startedAt).toBeLessThan(1_500);
 
     mocks.verifySession.mockImplementation(async (token: string) => (
       jwt.verify(token, 'friend-chat-socket-test-secret') as any
     ));
     await expect(openSocket(port, 'user-a')).resolves.toBeInstanceOf(WebSocket);
+  });
+
+  it('사용자 조회 장애가 끝나면 같은 세션으로 채팅에 다시 연결된다', async () => {
+    mocks.users.set('user-a', baseUser('user-a'));
+    const token = signChatToken('user-a');
+    mocks.findUser.mockRejectedValueOnce(new Error('DB temporarily unavailable'));
+    await expect(rejectedUpgradeStatus(port, 'user-a', token)).resolves.toBe(503);
+    await expect(openSocket(port, 'user-a', token)).resolves.toBeInstanceOf(WebSocket);
+    await expect(rejectedUpgradeStatus(port, 'removed')).resolves.toBe(401);
   });
 
   it('사용자별 연결 상한은 leave 메시지로 우회할 수 없다', async () => {
@@ -476,7 +487,7 @@ describe('friend chat WebSocket security boundaries', () => {
   it('연결 뒤 서버에서 폐기된 세션은 다음 비즈니스 메시지 전에 닫힌다', async () => {
     mocks.users.set('user-a', baseUser('user-a'));
     const socket = await openSocket(port, 'user-a');
-    mocks.verifySession.mockRejectedValue(new Error('InvalidAuthSession'));
+    mocks.verifySession.mockRejectedValue(new InvalidAuthSessionError());
 
     const closed = once(socket, 'close');
     socket.send(JSON.stringify({ type: 'join', room_id: 7 }));
@@ -496,7 +507,7 @@ describe('friend chat WebSocket security boundaries', () => {
     socket.send(JSON.stringify({ type: 'join', room_id: 7 }));
     const [code] = await closed;
 
-    expect(code).toBe(1008);
+    expect(code).toBe(1013);
     expect(Date.now() - startedAt).toBeLessThan(1_500);
     expect(mocks.getRoomForUser).not.toHaveBeenCalled();
   });

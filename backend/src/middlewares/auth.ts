@@ -3,8 +3,8 @@ import { userRepository } from '../repositories';
 import { AuthenticatedRequest } from './admin';
 import { IS_PRODUCTION } from '../config';
 import {
-  AuthSessionLookupTimeoutError,
   getRequestSessionToken,
+  isInvalidAuthSessionError,
   verifyAuthSessionToken
 } from '../services/authSessionService';
 
@@ -131,17 +131,17 @@ export const authMiddleware = async (req: AuthenticatedRequest, res: Response, n
     touchLastSeen(decoded.id);
     next();
   } catch (err: any) {
-    if (err?.message === 'AuthUserLookupTimeout' || err instanceof AuthSessionLookupTimeoutError) {
-      res.setHeader('Retry-After', '3');
-      return res.status(503).json({
-        error: 'AuthServiceBusy',
-        message: '인증 정보를 확인하는 데 시간이 오래 걸리고 있습니다. 잠시 후 다시 시도해 주세요.'
+    if (isInvalidAuthSessionError(err)) {
+      return res.status(401).json({
+        error: 'Unauthorized',
+        message: '만료되었거나 손상된 토큰입니다.',
+        details: IS_PRODUCTION ? undefined : err.message
       });
     }
-    return res.status(401).json({
-      error: 'Unauthorized',
-      message: '만료되었거나 손상된 토큰입니다.',
-      details: IS_PRODUCTION ? undefined : err.message
+    res.setHeader('Retry-After', '3');
+    return res.status(503).json({
+      error: 'AuthServiceBusy',
+      message: '지금은 인증 정보를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.'
     });
   }
 };

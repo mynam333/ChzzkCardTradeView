@@ -458,28 +458,7 @@ run_postgres_schema() {
 
   while [ "${attempt}" -le "${DB_SCHEMA_RETRIES}" ]; do
     status=0
-    if DEPLOY_POSTGRES_URL="${POSTGRES_URL_VALUE}" POSTGRES_SSL="${POSTGRES_SSL:-}" "${NODE_BIN}" <<'NODE' 2> "${err_file}"; then
-const fs = require('fs');
-const path = require('path');
-const postgres = require(path.resolve('backend/node_modules/postgres'));
-
-const url = process.env.DEPLOY_POSTGRES_URL;
-const ssl = process.env.POSTGRES_SSL === 'true' || /sslmode=require/i.test(url) || /supabase\.(co|com)/i.test(url)
-  ? 'require'
-  : false;
-const sql = postgres(url, { max: 1, ssl });
-
-(async () => {
-  try {
-    await sql.unsafe(fs.readFileSync('init-db-postgres.sql', 'utf8'));
-  } finally {
-    await sql.end({ timeout: 5 });
-  }
-})().catch((err) => {
-  console.error(err && err.message ? err.message : err);
-  process.exit(1);
-});
-NODE
+    if DEPLOY_POSTGRES_URL="${POSTGRES_URL_VALUE}" POSTGRES_SSL="${POSTGRES_SSL:-}" "${NODE_BIN}" backend/dist/scripts/applyPostgresReleaseSchema.js 2> "${err_file}"; then
       rm -f "${err_file}"
       return 0
     else

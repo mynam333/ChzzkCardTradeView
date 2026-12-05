@@ -1,13 +1,15 @@
 import { NextFunction, Response } from 'express';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../services/authSessionService', () => ({
+vi.mock('../services/authSessionService', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/authSessionService')>(),
   getRequestSessionToken: vi.fn(),
   verifyAuthSessionToken: vi.fn()
 }));
 
 import {
   getRequestSessionToken,
+  InvalidAuthSessionError,
   verifyAuthSessionToken
 } from '../services/authSessionService';
 import {
@@ -66,7 +68,7 @@ describe('minigameImageAuthMiddleware', () => {
     const responseInvalid = createResponse();
     const nextInvalid = vi.fn() as NextFunction;
     getSessionToken.mockReturnValue('invalid-session');
-    verifySessionToken.mockRejectedValue(new Error('invalid or revoked'));
+    verifySessionToken.mockRejectedValue(new InvalidAuthSessionError());
 
     await minigameImageAuthMiddleware(
       { headers: {}, cookies: {} } as unknown as MinigameImageAuthenticatedRequest,
@@ -76,5 +78,17 @@ describe('minigameImageAuthMiddleware', () => {
 
     expect(responseInvalid.status).toHaveBeenCalledWith(401);
     expect(nextInvalid).not.toHaveBeenCalled();
+  });
+
+  it('withholds protected images with a retryable status during a database outage', async () => {
+    getSessionToken.mockReturnValue('signed-session');
+    verifySessionToken.mockRejectedValueOnce(new Error('connection reset'));
+    const request = { headers: {}, cookies: {} } as unknown as MinigameImageAuthenticatedRequest;
+    const response = createResponse();
+    const next = vi.fn();
+    await minigameImageAuthMiddleware(request, response, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(request.minigameImageUserId).toBeUndefined();
+    expect(response.status).toHaveBeenCalledWith(503);
   });
 });

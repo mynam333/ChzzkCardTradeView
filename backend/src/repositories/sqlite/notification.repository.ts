@@ -1,3 +1,5 @@
+import { buildNotificationBatch } from '../notificationBatch';
+import type { NotificationRecipient } from '../interfaces';
 import { getSqliteDb } from "../../services/db";
 import { 
   IUserRepository, 
@@ -34,6 +36,12 @@ export class SqliteNotificationRepository implements INotificationRepository {
       deleted_at: row.deleted_at ?? null,
       created_at: row.created_at
     };
+  }
+
+  async createForUsers(recipients: NotificationRecipient[], title: string, link: string, groupKey: string): Promise<AppNotification[]> {
+    if (!recipients.length) return [];
+    const { sql, params } = buildNotificationBatch(recipients, title, link, groupKey);
+    return this.getDb().prepare(sql + ' RETURNING *').all(...params).map(row => this.mapRow(row));
   }
 
   async create(n: Pick<AppNotification, 'user_id' | 'title' | 'body' | 'link'> & { group_key?: string | null }): Promise<AppNotification> {

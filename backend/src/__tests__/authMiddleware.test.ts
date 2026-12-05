@@ -1,4 +1,5 @@
 import { NextFunction, Response } from 'express';
+import jwt from 'jsonwebtoken';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../repositories', () => ({
@@ -8,23 +9,18 @@ vi.mock('../repositories', () => ({
   }
 }));
 
-vi.mock('../services/authSessionService', () => {
-  class AuthSessionLookupTimeoutError extends Error {
-    constructor() {
-      super('AuthSessionLookupTimeout');
-      this.name = 'AuthSessionLookupTimeoutError';
-    }
-  }
-  return {
-    AuthSessionLookupTimeoutError,
-    getRequestSessionToken: vi.fn(),
-    verifyAuthSessionToken: vi.fn()
-  };
-});
+vi.mock('../services/authSessionService', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/authSessionService')>(),
+  getRequestSessionToken: vi.fn(),
+  verifyAuthSessionToken: vi.fn()
+}));
 
 import { userRepository } from '../repositories';
+import { SupabaseUserRepository } from '../repositories/supabase/user.repository';
+import * as db from '../services/db';
 import {
   AuthSessionLookupTimeoutError,
+  InvalidAuthSessionError,
   getRequestSessionToken,
   verifyAuthSessionToken
 } from '../services/authSessionService';
@@ -93,14 +89,56 @@ describe('authMiddleware session validation', () => {
     expect(response.setHeader).toHaveBeenCalledWith('Retry-After', '3');
   });
 
-  it('rejects a revoked session before consulting a cached user', async () => {
-    verifySessionToken.mockRejectedValueOnce(new Error('InvalidAuthSession'));
+  it.each([
+    new InvalidAuthSessionError(),
+    new jwt.TokenExpiredError('jwt expired', new Date()),
+    new jwt.JsonWebTokenError('invalid signature')
+  ])('rejects a confirmed invalid session before consulting a cached user (%s)', async (error) => {
+    verifySessionToken.mockRejectedValueOnce(error);
 
     const { response, next } = await runMiddleware();
 
     expect(findUserById).not.toHaveBeenCalled();
     expect(next).not.toHaveBeenCalled();
     expect(response.status).toHaveBeenCalledWith(401);
+  });
+
+  it('returns 401 for a confirmed missing user', async () => {
+    findUserById.mockResolvedValueOnce(null);
+    const { response, next } = await runMiddleware();
+    expect(next).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(401);
+  });
+
+  it('distinguishes a missing Supabase row from a failed profile query', async () => {
+    const failure = { code: 'PGRST003', message: 'connection pool timed out' };
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn()
+        .mockResolvedValueOnce({ data: null, error: failure })
+        .mockResolvedValueOnce({ data: null, error: null })
+    };
+    const client = vi.spyOn(db, 'getSupabaseClient').mockReturnValue({ from: () => query } as never);
+    try {
+      const repository = new SupabaseUserRepository();
+      await expect(repository.findById('user-1')).rejects.toBe(failure);
+      await expect(repository.findById('user-1')).resolves.toBeNull();
+    } finally {
+      client.mockRestore();
+    }
+  });
+
+  it.each(['session', 'user'])('fails closed and retries after a %s database error', async (lookup) => {
+    const failure = Object.assign(new Error('pool connection timeout'), { code: 'CONNECT_TIMEOUT' });
+    if (lookup === 'session') verifySessionToken.mockRejectedValueOnce(failure);
+    else findUserById.mockRejectedValueOnce(failure);
+    const { response, next } = await runMiddleware();
+    expect(next).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(503);
+    expect(response.setHeader).toHaveBeenCalledWith('Retry-After', '3');
+    findUserById.mockResolvedValueOnce({ id: 'user-1' } as never);
+    expect((await runMiddleware()).next).toHaveBeenCalledOnce();
   });
 
   it('returns a retryable error when the session store cannot be checked in time', async () => {

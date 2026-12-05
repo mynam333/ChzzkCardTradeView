@@ -372,6 +372,50 @@ export const MyInfoTab: React.FC = () => {
     }
   };
 
+  const handleEnablePush = async () => {
+    if (!isPushSupported()) {
+      toast('이 브라우저는 웹 푸시 알림을 지원하지 않습니다.');
+      return;
+    }
+    const installPrompt = deferredInstallPrompt;
+    if (installPrompt) {
+      setDeferredInstallPrompt(null);
+      installPrompt.prompt().catch(() => { /* 설치 프롬프트 실패는 푸시 구독을 막지 않습니다. */ });
+    }
+    const result = await subscribeToPush();
+    toast(result.ok
+      ? (installPrompt ? '푸시 알림 구독을 완료했고 앱 설치도 함께 요청했습니다.' : '실시간 푸시 알림 구독이 완료되었습니다!')
+      : result.message);
+  };
+
+  // 주소에 ?pwasub 가 있으면 접속 시 자동으로 알림 받기 + 앱 설치를 실행하고 파라미터를 정리합니다.
+  useEffect(() => {
+    if (!user || pwaAutoTriggeredRef.current) return;
+    if (searchParams.get('pwasub') === null) return;
+    pwaAutoTriggeredRef.current = true;
+    handleEnablePush();
+    router.replace('/my-info');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, user?.id]);
+
+  // 크롭 완료 콜백: croppedBlob을 저장하고 동의 모달 오픈
+  const handleCropConfirm = useCallback((blob: Blob) => {
+    setCroppedBlob(blob);
+    // 크롭된 이미지 미리보기 URL 생성
+    setPreviewBlob(URL.createObjectURL(blob));
+    setCropModalOpen(false);
+    setUploadModalOpen(true);
+  }, []);
+
+  // 크롭 취소
+  const handleCropCancel = useCallback(() => {
+    setCropModalOpen(false);
+    if (originalImageSrc) {
+      URL.revokeObjectURL(originalImageSrc);
+      setOriginalImageSrc(null);
+    }
+  }, [originalImageSrc]);
+
   const handleLogin = async () => {
     try {
       const redirectUri = `${window.location.origin}/auth/chzzk/callback`;
@@ -508,22 +552,6 @@ export const MyInfoTab: React.FC = () => {
     }
   };
 
-  const handleEnablePush = async () => {
-    if (!isPushSupported()) {
-      toast('이 브라우저는 웹 푸시 알림을 지원하지 않습니다.');
-      return;
-    }
-    const installPrompt = deferredInstallPrompt;
-    if (installPrompt) {
-      setDeferredInstallPrompt(null);
-      installPrompt.prompt().catch(() => { /* 설치 프롬프트 실패는 푸시 구독을 막지 않습니다. */ });
-    }
-    const result = await subscribeToPush();
-    toast(result.ok
-      ? (installPrompt ? '푸시 알림 구독을 완료했고 앱 설치도 함께 요청했습니다.' : '실시간 푸시 알림 구독이 완료되었습니다!')
-      : result.message);
-  };
-
   // 본인에게 테스트 푸시를 보내 구독이 정상 등록됐는지 확인
   const handleTestPush = async () => {
     try {
@@ -546,16 +574,6 @@ export const MyInfoTab: React.FC = () => {
       toast('서버와의 통신 오류가 발생했습니다.');
     }
   };
-
-  // 주소에 ?pwasub 가 있으면 접속 시 자동으로 알림 받기 + 앱 설치를 실행하고 파라미터를 정리합니다.
-  useEffect(() => {
-    if (pwaAutoTriggeredRef.current) return;
-    if (searchParams.get('pwasub') === null) return;
-    pwaAutoTriggeredRef.current = true;
-    handleEnablePush();
-    router.replace('/my-info');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams]);
 
   const handleSetRepresentative = async (channelId: string | null, star: number | null = null) => {
     try {
@@ -641,7 +659,8 @@ export const MyInfoTab: React.FC = () => {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         toast(data.message || '회원 탈퇴가 완료되었습니다.', 'success');
-        logout();
+        setUser(null);
+        router.replace('/');
       } else {
         toast(data.message || '회원 탈퇴 처리에 실패했습니다.', 'error');
       }
@@ -666,24 +685,6 @@ export const MyInfoTab: React.FC = () => {
     // 같은 파일 재선택을 허용하기 위해 입력값 초기화
     e.target.value = '';
   };
-
-  // 크롭 완료 콜백: croppedBlob을 저장하고 동의 모달 오픈
-  const handleCropConfirm = useCallback((blob: Blob) => {
-    setCroppedBlob(blob);
-    // 크롭된 이미지 미리보기 URL 생성
-    setPreviewBlob(URL.createObjectURL(blob));
-    setCropModalOpen(false);
-    setUploadModalOpen(true);
-  }, []);
-
-  // 크롭 취소
-  const handleCropCancel = useCallback(() => {
-    setCropModalOpen(false);
-    if (originalImageSrc) {
-      URL.revokeObjectURL(originalImageSrc);
-      setOriginalImageSrc(null);
-    }
-  }, [originalImageSrc]);
 
   const handleUploadImage = async () => {
     if (!croppedBlob) { toast('변경할 카드의 이미지를 선택해 주세요.'); return; }

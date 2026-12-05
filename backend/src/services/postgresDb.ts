@@ -595,6 +595,15 @@ export class PostgresDb {
     };
   }
 
+  async withReservedConnection<T>(task: (db: PostgresDb) => Promise<T>): Promise<T> {
+    const connection = await this.client.reserve();
+    try {
+      return await task(new PostgresDb(connection));
+    } finally {
+      connection.release();
+    }
+  }
+
   async transaction<T>(task: (tx: PostgresTx) => Promise<T>): Promise<T> {
     let lastError: any;
     for (let attempt = 1; attempt <= PG_TRANSACTION_MAX_ATTEMPTS; attempt += 1) {

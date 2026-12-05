@@ -18,34 +18,39 @@ const AUTH_FLAG_KEY = 'chikapo_auth';
 const LEGACY_AUTH_FLAG_KEY = 'cctv_auth';
 export const setAuthFlag = (): void => {
   if (typeof window !== 'undefined') {
-    localStorage.setItem(AUTH_FLAG_KEY, '1');
-    localStorage.removeItem(LEGACY_AUTH_FLAG_KEY);
+    try {
+      localStorage.setItem(AUTH_FLAG_KEY, '1');
+      localStorage.removeItem(LEGACY_AUTH_FLAG_KEY);
+    } catch { /* The cookie remains authoritative if browser storage is disabled. */ }
   }
 };
 export const clearAuthFlag = (): void => {
   if (typeof window !== 'undefined') {
-    localStorage.removeItem(AUTH_FLAG_KEY);
-    localStorage.removeItem(LEGACY_AUTH_FLAG_KEY);
+    try {
+      localStorage.removeItem(AUTH_FLAG_KEY);
+      localStorage.removeItem(LEGACY_AUTH_FLAG_KEY);
+    } catch { /* Browser storage is optional. */ }
   }
 };
 export const isAuthed = (): boolean => {
   if (typeof window === 'undefined') return false;
-  const isAuthenticated = Boolean(
-    localStorage.getItem(AUTH_FLAG_KEY) || localStorage.getItem(LEGACY_AUTH_FLAG_KEY)
-  );
-  if (isAuthenticated && !localStorage.getItem(AUTH_FLAG_KEY)) {
-    localStorage.setItem(AUTH_FLAG_KEY, '1');
-    localStorage.removeItem(LEGACY_AUTH_FLAG_KEY);
-  }
-  return isAuthenticated;
+  try {
+    const isAuthenticated = Boolean(localStorage.getItem(AUTH_FLAG_KEY) || localStorage.getItem(LEGACY_AUTH_FLAG_KEY));
+    if (isAuthenticated && !localStorage.getItem(AUTH_FLAG_KEY)) setAuthFlag();
+    return isAuthenticated;
+  } catch { return false; }
 };
 
 const getInFlightRequests = new Map<string, Promise<Response>>();
+let sessionGeneration = 0;
+
+/** Ignore pending responses from the previous login, including ban events. */
+export const invalidateSessionRequests = () => { sessionGeneration += 1; };
 
 const buildGetRequestKey = (path: string, headers: Headers): string => {
   const headerEntries = Array.from(headers.entries())
     .sort(([a], [b]) => a.localeCompare(b));
-  return JSON.stringify([path, headerEntries]);
+  return JSON.stringify([sessionGeneration, path, headerEntries]);
 };
 
 /**
@@ -56,6 +61,7 @@ export const apiFetch = async (
   path: string,
   options: RequestInit = {}
 ): Promise<Response> => {
+  const requestGeneration = sessionGeneration;
   const headers = new Headers(options.headers);
   const method = String(options.method || 'GET').toUpperCase();
   const hasBody = options.body !== undefined && options.body !== null;
@@ -94,12 +100,12 @@ export const apiFetch = async (
       const clone = response.clone();
       const data = await clone.json();
       if (data && data.error === 'BannedUser') {
-        if (typeof window !== 'undefined') {
+        if (typeof window !== 'undefined' && requestGeneration === sessionGeneration && !options.signal?.aborted) {
+          clearAuthFlag();
           // alert()과 window.location 대신 브라우저 커스텀 이벤트를 발행하여 React 영역에서 처리하도록 위임
           window.dispatchEvent(new CustomEvent('chikapo-user-banned', {
             detail: { message: data.message || '이용 정지 조치된 계정입니다.' } 
           }));
-          clearAuthFlag();
         }
       }
     } catch {

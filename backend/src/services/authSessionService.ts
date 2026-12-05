@@ -26,6 +26,11 @@ type AuthSessionRow = {
   revoked_at: string | Date | null;
 };
 
+// Share only the database read that is currently running. Each caller still
+// checks its own JWT and the returned row, including revocation and expiry.
+const sessionLookups = new Map<string, Promise<AuthSessionRow | null>>();
+const MAX_PENDING_SESSION_LOOKUPS = 5000;
+
 export class AuthSessionLookupTimeoutError extends Error {
   constructor() {
     super('AuthSessionLookupTimeout');
@@ -39,6 +44,9 @@ export class InvalidAuthSessionError extends Error {
     this.name = 'InvalidAuthSessionError';
   }
 }
+
+export const isInvalidAuthSessionError = (error: unknown): boolean =>
+  error instanceof InvalidAuthSessionError || error instanceof jwt.JsonWebTokenError;
 
 const withLookupTimeout = <T>(promise: Promise<T>): Promise<T> =>
   new Promise((resolve, reject) => {
@@ -221,7 +229,15 @@ export const createAuthSessionToken = async (userId: string, role?: string): Pro
 
 export const verifyAuthSessionToken = async (token: string): Promise<AuthSessionClaims> => {
   const claims = decodeAuthSessionToken(token);
-  const session = await withLookupTimeout(findSession(claims.jti));
+  let lookup = sessionLookups.get(claims.jti);
+  if (!lookup) {
+    if (sessionLookups.size >= MAX_PENDING_SESSION_LOOKUPS) throw new AuthSessionLookupTimeoutError();
+    lookup = findSession(claims.jti).finally(() => {
+      if (sessionLookups.get(claims.jti) === lookup) sessionLookups.delete(claims.jti);
+    });
+    sessionLookups.set(claims.jti, lookup);
+  }
+  const session = await withLookupTimeout(lookup);
   const expiresAt = session ? new Date(session.expires_at).getTime() : Number.NaN;
   if (
     !session ||
@@ -275,7 +291,11 @@ export const verifyAuthSessionTokens = async (tokens: string[]): Promise<Map<str
 
 export const revokeAuthSessionToken = async (token: string): Promise<void> => {
   const claims = decodeAuthSessionToken(token);
-  await withLookupTimeout(revokeSession(claims.jti, new Date().toISOString()));
+  try {
+    await withLookupTimeout(revokeSession(claims.jti, new Date().toISOString()));
+  } finally {
+    sessionLookups.delete(claims.jti);
+  }
 };
 
 const bearerSessionEnabled = () =>

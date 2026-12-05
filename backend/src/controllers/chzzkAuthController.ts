@@ -12,9 +12,9 @@ import {
 } from '../services/sessionCookie';
 import { getActiveAccountInteractionRestriction } from '../services/accountInteractionRestriction';
 import {
-  AuthSessionLookupTimeoutError,
   createAuthSessionToken,
   getRequestSessionToken,
+  isInvalidAuthSessionError,
   revokeAuthSessionToken
 } from '../services/authSessionService';
 
@@ -300,14 +300,9 @@ export const logout = async (req: Request, res: Response) => {
       await revokeAuthSessionToken(token);
     } catch (err: any) {
       // 이미 만료되었거나 손상된 토큰은 로컬 쿠키만 제거하면 됩니다.
-      if (
-        err?.name !== 'JsonWebTokenError' &&
-        err?.name !== 'TokenExpiredError' &&
-        err?.name !== 'NotBeforeError' &&
-        err?.name !== 'InvalidAuthSessionError'
-      ) {
+      if (!isInvalidAuthSessionError(err)) {
         console.error('[ChzzkAuthController] 로그아웃 세션 폐기 실패:', err?.message || err);
-        if (err instanceof AuthSessionLookupTimeoutError) res.setHeader('Retry-After', '3');
+        res.setHeader('Retry-After', '3');
         return res.status(503).json({
           error: 'AuthServiceBusy',
           message: '로그아웃을 안전하게 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.'

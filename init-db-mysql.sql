@@ -395,10 +395,13 @@ CREATE TABLE IF NOT EXISTS notifications (
     title VARCHAR(255) NOT NULL,
     body TEXT,
     link TEXT,
+    group_key VARCHAR(191) NULL,
     is_read TINYINT DEFAULT 0,
     deleted_at VARCHAR(64),
     created_at VARCHAR(64) DEFAULT (UTC_TIMESTAMP()),
     KEY idx_notifications_user (user_id, is_read),
+    KEY idx_notifications_group_key (user_id, group_key, deleted_at),
+    UNIQUE KEY uniq_notifications_group_key (user_id, group_key),
     CONSTRAINT fk_notifications_user FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

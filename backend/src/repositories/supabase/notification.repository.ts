@@ -1,3 +1,4 @@
+import type { NotificationRecipient } from '../interfaces';
 import { getSupabaseClient } from "../../services/db";
 import { 
   IUserRepository, 
@@ -20,6 +21,19 @@ import {
 export class SupabaseNotificationRepository implements INotificationRepository {
   private getClient() {
     return getSupabaseClient();
+  }
+
+  async createForUsers(recipients: NotificationRecipient[], title: string, link: string, groupKey: string): Promise<AppNotification[]> {
+    if (!recipients.length) return [];
+    const client = this.getClient();
+    const { data: users, error: lookupError } = await client.from('users').select('id').in('id', recipients.map(r => r.user_id));
+    if (lookupError) throw lookupError;
+    const existing = new Set((users || []).map(user => user.id));
+    const rows = recipients.filter(r => existing.has(r.user_id)).map(r => ({ ...r, title, link, group_key: groupKey }));
+    if (!rows.length) return [];
+    const { data, error } = await client.from('notifications').insert(rows).select('*');
+    if (error) throw error;
+    return data as AppNotification[];
   }
 
   async create(n: Pick<AppNotification, 'user_id' | 'title' | 'body' | 'link'> & { group_key?: string | null }): Promise<AppNotification> {

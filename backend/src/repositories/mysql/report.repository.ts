@@ -19,8 +19,13 @@ export class MysqlReportRepository implements IReportRepository {
     };
   }
 
-  async findAll(): Promise<CardReport[]> {
-    const rows = await this.getDb().all('SELECT * FROM card_reports ORDER BY id DESC');
+  async findAll(filter?: { pending: true; channelId?: string }): Promise<CardReport[]> {
+    const conditions = filter ? ["status = 'pending'"] : [];
+    if (filter?.channelId) conditions.push('channel_id = ?');
+    const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : '';
+    const query = 'SELECT * FROM card_reports' + where + ' ORDER BY id DESC';
+    const params = filter?.channelId ? [filter.channelId] : [];
+    const rows = await this.getDb().all(query, ...params);
     return rows.map((row) => this.mapRow(row));
   }
 

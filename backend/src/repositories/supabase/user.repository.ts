@@ -35,10 +35,10 @@ export class SupabaseUserRepository implements IUserRepository {
       .from('users')
       .select('*')
       .eq('id', id)
-      .single();
+      .maybeSingle();
 
-    if (error || !data) return null;
-    return data as User;
+    if (error) throw error;
+    return data as User | null;
   }
 
   async findByIds(ids: string[]): Promise<User[]> {

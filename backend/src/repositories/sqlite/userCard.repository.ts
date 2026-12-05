@@ -604,23 +604,33 @@ export class SqliteUserCardRepository implements IUserCardRepository {
       if (!user) throw new Error('USER_NOT_FOUND');
       const prior = db.prepare('SELECT * FROM card_sale_receipts WHERE user_id = ? AND request_id = ?').get(userId, requestId) as any;
       if (prior) return replaySale(prior, fingerprint);
-      let earned = 0;
-      for (const { channelId, star, count } of actions) {
-        const rows = db.prepare(`SELECT id, serial_number FROM user_cards
-           WHERE user_id = ? AND channel_id = ? AND COALESCE(star, 0) = ? AND COALESCE(is_locked, 0) = 0
-             AND border_item_id IS NULL AND name_effect_item_id IS NULL
-           ORDER BY id LIMIT ?`).all(userId, channelId, star, count) as { id: number; serial_number: number }[];
-        if (rows.length !== count) throw new Error('CARD_SHORTAGE');
-        for (const row of rows) {
-          db.prepare('DELETE FROM user_cards WHERE id = ? AND user_id = ?').run(row.id, userId);
-          recordSqliteAssetEvent(db, {
-            userId, assetType: 'card', action: 'delete', quantity: 1, cardId: Number(row.id),
-            channelId, serialNumber: Number(row.serial_number), star, sourceType: 'card_sell',
-            sourceId: requestId, reason: 'card_sell_delete'
-          });
-        }
-        earned += rows.length;
-      }
+      if (!actions.length || actions.some(a => !Number.isSafeInteger(a.count) || a.count <= 0)) throw new Error('INVALID_SALE');
+      const earned = actions.reduce((sum, a) => sum + a.count, 0);
+      db.exec('CREATE TEMP TABLE card_sale_picks (id INTEGER PRIMARY KEY)');
+      const eligible = `c.user_id = ? AND COALESCE(c.is_locked, 0) = 0
+        AND c.border_item_id IS NULL AND c.name_effect_item_id IS NULL`;
+      const picked = actions.length === 1
+        ? db.prepare(`INSERT INTO temp.card_sale_picks
+            SELECT c.id FROM user_cards c WHERE ${eligible} AND c.channel_id = ? AND COALESCE(c.star, 0) = ?
+            ORDER BY c.id LIMIT ?`).run(userId, actions[0].channelId, actions[0].star, actions[0].count)
+        : db.prepare(`WITH requested AS MATERIALIZED (
+            SELECT CAST(json_extract(value, '$.channelId') AS TEXT) AS cid,
+                   CAST(json_extract(value, '$.star') AS INTEGER) AS stars, SUM(json_extract(value, '$.count')) AS wanted
+              FROM json_each(?) GROUP BY cid, stars
+          ), ranked AS (
+            SELECT c.id, r.wanted, ROW_NUMBER() OVER (PARTITION BY c.channel_id, COALESCE(c.star, 0) ORDER BY c.id) AS pos
+              FROM user_cards c CROSS JOIN requested r
+             WHERE ${eligible} AND r.cid = c.channel_id AND r.stars = COALESCE(c.star, 0)
+          ) INSERT INTO temp.card_sale_picks SELECT id FROM ranked WHERE pos <= wanted`).run(JSON.stringify(actions), userId);
+      if (picked.changes !== earned) throw new Error('CARD_SHORTAGE');
+      const logged = db.prepare(`INSERT INTO asset_event_logs
+        (user_id, asset_type, action, quantity, source_type, source_id, reason, card_id, channel_id, serial_number, star)
+        SELECT c.user_id, 'card', 'delete', 1, 'card_sell', ?, 'card_sell_delete',
+               c.id, c.channel_id, c.serial_number, COALESCE(c.star, 0)
+          FROM temp.card_sale_picks p CROSS JOIN user_cards c ON c.id = p.id`).run(requestId);
+      const deleted = db.prepare('DELETE FROM user_cards WHERE id IN (SELECT id FROM temp.card_sale_picks)').run();
+      if (logged.changes !== earned || deleted.changes !== earned) throw new Error('CARD_SHORTAGE');
+      db.exec('DROP TABLE temp.card_sale_picks');
       const result = fragmentReward(user.ticket_fragments, earned);
       db.prepare('UPDATE users SET ticket_fragments = ?, bonus_free_draw_tickets = bonus_free_draw_tickets + ? WHERE id = ?').run(result.ticket_fragments, result.tickets_granted, userId);
       db.prepare(`INSERT INTO card_sale_receipts (user_id, request_id, fingerprint, fragments_earned, ticket_fragments, tickets_granted)

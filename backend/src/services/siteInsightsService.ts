@@ -77,7 +77,8 @@ const FLUSH_INTERVAL_MS = Math.max(500, Number(process.env.SITE_INSIGHTS_FLUSH_I
 const MAX_QUEUE_SIZE = Math.max(100, Number(process.env.SITE_INSIGHTS_MAX_QUEUE_SIZE || 5_000));
 
 let schemaReady: Promise<void> | null = null;
-let lastCleanupAt = 0;
+let nextCleanupAt = 0;
+const CLEANUP_BATCH_SIZE = 500;
 let flushTimer: NodeJS.Timeout | null = null;
 let isFlushing = false;
 const cache = new Map<string, { expiresAt: number; data: SiteInsightsResponse }>();
@@ -462,18 +463,21 @@ const ensureSchema = async () => {
 
 const runCleanupIfNeeded = async () => {
   const now = Date.now();
-  if (now - lastCleanupAt < CLEANUP_INTERVAL_MS) return;
-  lastCleanupAt = now;
-  const cutoff = nowSql(new Date(now - EVENT_RETENTION_DAYS * 24 * 60 * 60_000));
+  if (now < nextCleanupAt) return;
+  nextCleanupAt = now + CLEANUP_INTERVAL_MS;
+  const mode = getDbMode();
+  if (mode !== 'MYSQL' && mode !== 'LOCAL_SQL') return;
   try {
-    if (getDbMode() === 'MYSQL') {
-      const db = getMysqlDb();
-      await db.run('DELETE FROM analytics_events WHERE created_at < ?', cutoff);
-      await db.run('DELETE FROM analytics_sessions WHERE last_seen_at < ?', nowSql(new Date(now - 180 * 24 * 60 * 60_000)));
-    } else if (getDbMode() === 'LOCAL_SQL') {
-      const db = getSqliteDb();
-      db.prepare('DELETE FROM analytics_events WHERE created_at < ?').run(cutoff);
-      db.prepare('DELETE FROM analytics_sessions WHERE last_seen_at < ?').run(nowSql(new Date(now - 180 * 24 * 60 * 60_000)));
+    for (const [table, id, time, days] of [
+      ['analytics_events', 'id', 'created_at', EVENT_RETENTION_DAYS],
+      ['analytics_sessions', 'session_id', 'last_seen_at', 180]
+    ] as const) {
+      const cutoff = nowSql(new Date(now - days * 86_400_000));
+      const statement = `DELETE FROM ${table} WHERE ${time} < ? AND ${id} IN (
+        SELECT expired.${id} FROM (SELECT ${id} FROM ${table} WHERE ${time} < ? ORDER BY ${time} LIMIT ?) expired)`;
+      const result = mode === 'MYSQL' ? await getMysqlDb().run(statement, cutoff, cutoff, CLEANUP_BATCH_SIZE)
+        : getSqliteDb().prepare(statement).run(cutoff, cutoff, CLEANUP_BATCH_SIZE);
+      if (result.changes === CLEANUP_BATCH_SIZE) nextCleanupAt = now + 60_000;
     }
   } catch (err: any) {
     console.warn('[SiteInsights] 오래된 인사이트 이벤트 정리 실패:', err?.message || err);
@@ -487,9 +491,9 @@ const buildEvent = async (payload: AnalyticsPayload, req: Request) => {
   const featureName = eventType === 'feature'
     ? clampText(payload.feature_name || payload.eventName, 96, 'unknown')
     : null;
-  const userId = await resolveSiteInsightsUserId(req);
   const sessionId = clampText(payload.session_id, 96, '').replace(/[^a-zA-Z0-9:_-]/g, '').slice(0, 96);
   if (!sessionId || sessionId === 'server') return null;
+  const userId = await resolveSiteInsightsUserId(req);
   const duration = Math.max(0, Math.min(24 * 60 * 60, Math.round(Number(payload.duration_seconds || 0))));
   const role = userId ? clampText(payload.user_role, 32, 'USER') : 'ANONYMOUS';
   return {
@@ -550,6 +554,7 @@ const flushPendingEvents = async () => {
       else if (getDbMode() === 'LOCAL_SQL') recordSqliteEvent(event);
       pendingEvents.shift();
       cache.clear();
+      if (getDbMode() === 'LOCAL_SQL') await new Promise<void>(resolve => setImmediate(resolve));
     }
     runCleanupIfNeeded().catch(() => undefined);
   } catch (err: any) {
@@ -566,9 +571,10 @@ const flushPendingEvents = async () => {
 
 const enqueueEvent = (event: SiteInsightEvent) => {
   if (pendingEvents.length >= MAX_QUEUE_SIZE) {
-    const heartbeatIndex = pendingEvents.findIndex((item) => item.eventType === 'page_heartbeat');
+    const firstEvictable = isFlushing ? 1 : 0;
+    const heartbeatIndex = pendingEvents.findIndex((item, index) => index >= firstEvictable && item.eventType === 'page_heartbeat');
     if (heartbeatIndex >= 0) pendingEvents.splice(heartbeatIndex, 1);
-    else pendingEvents.shift();
+    else pendingEvents.splice(firstEvictable, 1);
   }
   pendingEvents.push(event);
   if (!flushTimer && !isFlushing) {
@@ -578,8 +584,7 @@ const enqueueEvent = (event: SiteInsightEvent) => {
   }
 };
 
-const recordMysqlEvent = async (event: SiteInsightEvent) => {
-  const db = getMysqlDb();
+const recordMysqlEvent = (event: SiteInsightEvent) => getMysqlDb().transaction(async db => {
   const shouldStoreRaw = event.eventType !== 'page_heartbeat';
   if (shouldStoreRaw) {
     await db.run(`
@@ -619,21 +624,24 @@ const recordMysqlEvent = async (event: SiteInsightEvent) => {
   const durationTotal = event.eventType === 'page_duration' ? event.durationSeconds || 0 : 0;
   const durationSamples = event.eventType === 'page_duration' ? 1 : 0;
   const bucket = bucketHour(event.createdAt);
-  for (const dim of rollupDimensions(event)) {
-    await db.run(`
-      INSERT INTO analytics_hourly_rollups (
-        bucket_at, dimension_type, dimension_key, page_views, duration_total_seconds, duration_samples, heartbeats, feature_events, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE
-        page_views = page_views + VALUES(page_views),
-        duration_total_seconds = duration_total_seconds + VALUES(duration_total_seconds),
-        duration_samples = duration_samples + VALUES(duration_samples),
-        heartbeats = heartbeats + VALUES(heartbeats),
-        feature_events = feature_events + VALUES(feature_events),
-        updated_at = VALUES(updated_at)
-    `, bucket, dim.type, dim.key.slice(0, 384), pageViews, durationTotal, durationSamples, heartbeats, featureEvents, event.createdAt);
-  }
-};
+  const dims = rollupDimensions(event);
+  const values = dims.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+  const params = dims.flatMap(dim => [
+    bucket, dim.type, dim.key.slice(0, 384), pageViews, durationTotal, durationSamples, heartbeats, featureEvents, event.createdAt
+  ]);
+  await db.run(`
+    INSERT INTO analytics_hourly_rollups (
+      bucket_at, dimension_type, dimension_key, page_views, duration_total_seconds, duration_samples, heartbeats, feature_events, updated_at
+    ) VALUES ${values}
+    ON DUPLICATE KEY UPDATE
+      page_views = page_views + VALUES(page_views),
+      duration_total_seconds = duration_total_seconds + VALUES(duration_total_seconds),
+      duration_samples = duration_samples + VALUES(duration_samples),
+      heartbeats = heartbeats + VALUES(heartbeats),
+      feature_events = feature_events + VALUES(feature_events),
+      updated_at = VALUES(updated_at)
+  `, ...params);
+});
 
 const recordSqliteEvent = (event: SiteInsightEvent) => {
   const db = getSqliteDb();

@@ -269,6 +269,8 @@ CREATE TABLE IF NOT EXISTS value_history (
     FOREIGN KEY(channel_id) REFERENCES streamers(channel_id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_value_history_channel_id ON value_history(channel_id);
+
 -- 6. 쿠폰 테이블
 CREATE TABLE IF NOT EXISTS coupons (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -351,6 +353,8 @@ CREATE TABLE IF NOT EXISTS card_reports (
     FOREIGN KEY(reporter_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY(channel_id) REFERENCES streamers(channel_id) ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_card_reports_channel ON card_reports(channel_id);
 
 -- 스트리머 카드 재등록 금지 목록
 CREATE TABLE IF NOT EXISTS streamer_registration_blocks (
@@ -553,6 +557,7 @@ CREATE TABLE IF NOT EXISTS market_listings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_market_listings_status ON market_listings(status);
+CREATE INDEX IF NOT EXISTS idx_market_listings_card ON market_listings(user_card_id);
 CREATE INDEX IF NOT EXISTS idx_market_listings_created ON market_listings(created_at);
 CREATE INDEX IF NOT EXISTS idx_market_listings_status_type_created ON market_listings(status, listing_type, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_market_listings_participants
@@ -615,6 +620,9 @@ CREATE TABLE IF NOT EXISTS market_watches (
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY(channel_id) REFERENCES streamers(channel_id) ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_market_watches_card ON market_watches(channel_id, star);
+CREATE INDEX IF NOT EXISTS idx_market_bids_listing ON market_bids(listing_id, amount DESC);
 
 -- 17. 미니게임 티켓 및 세션 테이블
 CREATE TABLE IF NOT EXISTS user_minigame_tickets (

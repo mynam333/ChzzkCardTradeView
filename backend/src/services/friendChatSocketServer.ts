@@ -1,11 +1,12 @@
 import http from 'http';
+import type { Duplex } from 'node:stream';
 import WebSocket, { WebSocketServer } from 'ws';
 import { isConfiguredCorsOriginAllowed } from '../config';
 import { createRealtimeNotification } from './notificationDelivery';
 import { sendPushToUser } from '../controllers/pushController';
 import { userRepository } from '../repositories';
 import { SESSION_COOKIE_NAMES } from './sessionCookie';
-import { verifyAuthSessionToken, verifyAuthSessionTokens } from './authSessionService';
+import { isInvalidAuthSessionError, verifyAuthSessionToken, verifyAuthSessionTokens } from './authSessionService';
 import {
   getOrCreateChatRoom,
   getChatMessageForRoom,
@@ -363,9 +364,13 @@ const removeClient = (socket: ChatSocket) => {
   registeredClientCount = Math.max(0, registeredClientCount - 1);
 };
 
-const rejectUpgrade = (socket: NodeJS.WritableStream & { destroy: () => void }, status: string) => {
-  socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
-  socket.destroy();
+const rejectUpgrade = (socket: Duplex, status: string) => {
+  const deadline = setTimeout(() => socket.destroy(), 1_000);
+  deadline.unref();
+  socket.once('close', () => clearTimeout(deadline));
+  socket.once('error', () => socket.destroy());
+  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  socket.resume();
 };
 
 const reserveGlobalUpgrade = () => {
@@ -416,7 +421,7 @@ const withAuthorizationTimeout = async <T>(task: Promise<T>): Promise<T> => {
       task,
       new Promise<never>((_resolve, reject) => {
         timeout = setTimeout(
-          () => reject(new SocketAuthorizationError('AuthLookupTimeout')),
+          () => reject(new SocketAuthorizationError('AuthLookupUnavailable')),
           CHAT_WS_AUTH_REVALIDATE_TIMEOUT_MS
         );
         timeout.unref();
@@ -442,7 +447,7 @@ const loadAuthorizedUser = async (token: string): Promise<ChatSocketUser> => {
     })());
   } catch (err) {
     if (err instanceof SocketAuthorizationError) throw err;
-    throw new SocketAuthorizationError('Unauthorized');
+    throw new SocketAuthorizationError(isInvalidAuthSessionError(err) ? 'Unauthorized' : 'AuthLookupUnavailable');
   }
 };
 
@@ -466,11 +471,11 @@ const revalidateSocketAuthorization = async (socket: ChatSocket) => {
   return currentUser;
 };
 
-const closeUnauthorizedSocket = (socket: ChatSocket, code: string) => {
+const closeAfterAuthorizationError = (socket: ChatSocket, code: string) => {
   if (socket.authValid === false || socket.policyCloseStarted) return;
   leaveRoom(socket);
   sendJson(socket, { type: 'error', code, message: code });
-  schedulePolicyClose(socket, 1008, code);
+  schedulePolicyClose(socket, code === 'AuthLookupUnavailable' ? 1013 : 1008, code);
 };
 
 const revalidateIdleSockets = async (sockets: ChatSocket[]) => {
@@ -483,7 +488,7 @@ const revalidateIdleSockets = async (sockets: ChatSocket[]) => {
       continue;
     }
     if (!socket.sessionToken || !socket.user) {
-      closeUnauthorizedSocket(socket, 'Unauthorized');
+      closeAfterAuthorizationError(socket, 'Unauthorized');
       continue;
     }
     socketsToValidate.push(socket);
@@ -494,9 +499,9 @@ const revalidateIdleSockets = async (sockets: ChatSocket[]) => {
     verifiedSessions = await withAuthorizationTimeout(
       verifyAuthSessionTokens(socketsToValidate.map((socket) => socket.sessionToken!))
     );
-  } catch (err: any) {
+  } catch {
     for (const socket of socketsToValidate) {
-      closeUnauthorizedSocket(socket, err?.message || 'AuthLookupTimeout');
+      closeAfterAuthorizationError(socket, 'AuthLookupUnavailable');
     }
     return;
   }
@@ -504,7 +509,7 @@ const revalidateIdleSockets = async (sockets: ChatSocket[]) => {
   for (const socket of socketsToValidate) {
     const session = verifiedSessions.get(socket.sessionToken!);
     if (!session || session.id !== socket.user!.id) {
-      closeUnauthorizedSocket(socket, 'Unauthorized');
+      closeAfterAuthorizationError(socket, 'Unauthorized');
       continue;
     }
     const userSockets = socketsByUser.get(session.id) || [];
@@ -522,10 +527,10 @@ const revalidateIdleSockets = async (sockets: ChatSocket[]) => {
     let currentUsers: Awaited<ReturnType<typeof userRepository.findByIds>>;
     try {
       currentUsers = await withAuthorizationTimeout(userRepository.findByIds(batch));
-    } catch (err: any) {
+    } catch {
       for (const userId of batch) {
         for (const socket of socketsByUser.get(userId) || []) {
-          closeUnauthorizedSocket(socket, err?.message || 'AuthLookupTimeout');
+          closeAfterAuthorizationError(socket, 'AuthLookupUnavailable');
         }
       }
       return;
@@ -536,11 +541,11 @@ const revalidateIdleSockets = async (sockets: ChatSocket[]) => {
       const user = usersById.get(userId);
       for (const socket of socketsByUser.get(userId) || []) {
         if (!user) {
-          closeUnauthorizedSocket(socket, 'Unauthorized');
+          closeAfterAuthorizationError(socket, 'Unauthorized');
           continue;
         }
         if (isActiveBan(user.banned_until)) {
-          closeUnauthorizedSocket(socket, 'BannedUser');
+          closeAfterAuthorizationError(socket, 'BannedUser');
           continue;
         }
         socket.user = { id: user.id, username: user.username, role: user.role };
@@ -790,7 +795,8 @@ export const attachFriendChatSocketServer = (server: http.Server, path = '/chat'
       });
     } catch (err: any) {
       console.warn('[FriendChatSocket] 인증 실패:', err?.message || err);
-      rejectUpgrade(socket, '401 Unauthorized');
+      rejectUpgrade(socket, err instanceof SocketAuthorizationError && err.message === 'AuthLookupUnavailable'
+        ? '503 Service Unavailable' : '401 Unauthorized');
     } finally {
       if (reservedUserId) releaseUserUpgrade(reservedUserId);
       releaseGlobalUpgrade();
@@ -868,7 +874,7 @@ export const attachFriendChatSocketServer = (server: http.Server, path = '/chat'
         .catch((err: any) => {
           const code = err?.message || 'ChatSocketError';
           if (err instanceof SocketAuthorizationError) {
-            closeUnauthorizedSocket(socket, code);
+            closeAfterAuthorizationError(socket, code);
             return;
           }
           sendJson(socket, { type: 'error', code, message: code });

@@ -1,12 +1,22 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/api';
+import { useApp } from '../AppContext';
 
 export default function LoginPage() {
+  const { user, authLoading } = useApp();
+  const router = useRouter();
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (authLoading) return;
+    if (user) {
+      router.replace('/');
+      return;
+    }
+    let cancelled = false;
     const startLogin = async () => {
       try {
         const redirectUri = `${window.location.origin}/auth/chzzk/callback`;
@@ -14,19 +24,22 @@ export default function LoginPage() {
         if (!response.ok) throw new Error('로그인 주소를 가져오지 못했습니다.');
 
         const data = await response.json();
+        if (cancelled) return;
         if (data.auth_url) {
           window.location.href = data.auth_url;
         } else {
           throw new Error('로그인 URL이 제공되지 않았습니다.');
         }
       } catch (err: any) {
+        if (cancelled) return;
         console.error('Login redirection error:', err);
         setError(err.message || '로그인 연동 오류가 발생했습니다.');
       }
     };
 
-    startLogin();
-  }, []);
+    void startLogin();
+    return () => { cancelled = true; };
+  }, [authLoading, user, router]);
 
   return (
     <div className="flex h-screen w-screen flex-col items-center justify-center bg-background text-foreground">

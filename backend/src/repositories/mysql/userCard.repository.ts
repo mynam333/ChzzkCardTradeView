@@ -645,20 +645,26 @@ export class MysqlUserCardRepository implements IUserCardRepository {
       if (prior) return replaySale(prior, fingerprint);
       let earned = 0;
       for (const { channelId, star, count } of actions) {
-        const rows = await tx.all(`SELECT id, serial_number FROM user_cards
-           WHERE user_id = ? AND channel_id = ? AND COALESCE(star, 0) = ? AND COALESCE(is_locked, 0) = 0
-             AND border_item_id IS NULL AND name_effect_item_id IS NULL
-           ORDER BY id LIMIT ? FOR UPDATE`, userId, channelId, star, count);
-        if (rows.length !== count) throw new Error('CARD_SHORTAGE');
-        for (const row of rows) {
-          await tx.run('DELETE FROM user_cards WHERE id = ? AND user_id = ?', row.id, userId);
-          await recordMysqlAssetEvent(tx, {
-            userId, assetType: 'card', action: 'delete', quantity: 1, cardId: Number(row.id),
-            channelId, serialNumber: Number(row.serial_number), star, sourceType: 'card_sell',
-            sourceId: requestId, reason: 'card_sell_delete'
-          });
+        if (!Number.isSafeInteger(count) || count <= 0) throw new Error('INVALID_SALE');
+        for (let remaining = count; remaining > 0;) {
+          const batchSize = Math.min(remaining, 500);
+          const rows = await tx.all<{ id: number }>(`SELECT id FROM user_cards
+             WHERE user_id = ? AND channel_id = ? AND COALESCE(star, 0) = ? AND COALESCE(is_locked, 0) = 0
+               AND border_item_id IS NULL AND name_effect_item_id IS NULL
+             ORDER BY id LIMIT ? FOR UPDATE`, userId, channelId, star, batchSize);
+          if (rows.length !== batchSize) throw new Error('CARD_SHORTAGE');
+          const ids = rows.map(row => row.id);
+          const placeholders = ids.map(() => '?').join(',');
+          const logged = await tx.run(`INSERT INTO asset_event_logs
+            (user_id, asset_type, action, quantity, source_type, source_id, reason, card_id, channel_id, serial_number, star, metadata)
+            SELECT user_id, 'card', 'delete', 1, 'card_sell', ?, 'card_sell_delete',
+                   id, channel_id, serial_number, COALESCE(star, 0), '{}'
+              FROM user_cards WHERE id IN (${placeholders})`, requestId, ...ids);
+          const removed = await tx.run(`DELETE FROM user_cards WHERE id IN (${placeholders})`, ...ids);
+          if (logged.changes !== batchSize || removed.changes !== batchSize) throw new Error('CARD_SHORTAGE');
+          remaining -= batchSize;
         }
-        earned += rows.length;
+        earned += count;
       }
       const result = fragmentReward(user.ticket_fragments, earned);
       await tx.run('UPDATE users SET ticket_fragments = ?, bonus_free_draw_tickets = bonus_free_draw_tickets + ? WHERE id = ?', result.ticket_fragments, result.tickets_granted, userId);

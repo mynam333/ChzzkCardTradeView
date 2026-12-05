@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import {
   getRequestSessionToken,
+  isInvalidAuthSessionError,
   verifyAuthSessionToken
 } from '../services/authSessionService';
 
@@ -29,7 +30,11 @@ export const minigameImageAuthMiddleware = async (
   try {
     req.minigameImageUserId = (await verifyAuthSessionToken(token)).id;
     return next();
-  } catch {
-    return res.status(401).json({ error: 'Unauthorized', message: '만료되었거나 손상된 로그인 정보입니다.' });
+  } catch (error) {
+    if (isInvalidAuthSessionError(error)) {
+      return res.status(401).json({ error: 'Unauthorized', message: '만료되었거나 손상된 로그인 정보입니다.' });
+    }
+    res.setHeader('Retry-After', '3');
+    return res.status(503).json({ error: 'AuthServiceBusy', message: '잠시 후 다시 시도해 주세요.' });
   }
 };

@@ -1,3 +1,4 @@
+import { notifyCardDeletionHolders } from '../services/cardDeletionNotifications';
 import { Request, Response } from 'express';
 import {
   streamerRepository,
@@ -121,8 +122,7 @@ const deleteStreamerWithCompensation = async (
   options: DeleteStreamerWithCompensationOptions = {}
 ) => {
   const channelId = streamer.channel_id;
-  const pendingReports = (options.pendingReports || await reportRepository.findAll().catch(() => []))
-    .filter((report) => report.channel_id === channelId && report.status === 'pending');
+  const pendingReports = options.pendingReports ?? await reportRepository.findAll({ pending: true, channelId });
   const reportTargetCandidateIds = [...new Set([streamer.registered_by, channelId].filter(Boolean) as string[])];
   const reportTargetUserIds = pendingReports.length > 0 && reportTargetCandidateIds.length > 0
     ? (await userRepository.findByIds(reportTargetCandidateIds).catch(() => [])).map((user) => user.id)
@@ -133,13 +133,7 @@ const deleteStreamerWithCompensation = async (
     blockedBy: options.blockedBy
   });
 
-  for (const userCompensation of compensation.users) {
-    if (userCompensation.deleted_count <= 0) continue;
-    const title = '보유 카드 삭제 및 보상 지급';
-    const body = formatCardDeletionCompensationBody(streamer.name, userCompensation);
-    sendPushToUser(userCompensation.user_id, title, body, '/inventory').catch(() => { /* 푸시 실패는 정산을 되돌리지 않습니다. */ });
-    createRealtimeNotification({ user_id: userCompensation.user_id, title, body, link: 'inventory' }).catch(() => { /* 무시 */ });
-  }
+  await notifyCardDeletionHolders(compensation.users, 'inventory', owner => formatCardDeletionCompensationBody(streamer.name, owner));
 
   for (const report of pendingReports) {
     await notifyReportResult(report, 'resolved', {
@@ -251,11 +245,16 @@ export const deleteMissingProfileImageStreamers = async (req: Request, res: Resp
       });
     }
 
-    const pendingReports = await reportRepository.findAll().catch(() => []);
+    const reportsByChannel = new Map<string, CardReport[]>();
+    for (const report of await reportRepository.findAll({ pending: true })) {
+      const group = reportsByChannel.get(report.channel_id) || [];
+      group.push(report);
+      reportsByChannel.set(report.channel_id, group);
+    }
     const results = [];
     for (const streamer of streamers) {
       const result = await deleteStreamerWithCompensation(streamer, {
-        pendingReports,
+        pendingReports: reportsByChannel.get(streamer.channel_id) || [],
         reportDetail: '프로필 이미지가 설정되지 않은 스트리머 정리로 카드가 삭제되었고 보유자에게 티켓 조각이 지급되었습니다.'
       });
       results.push(result);

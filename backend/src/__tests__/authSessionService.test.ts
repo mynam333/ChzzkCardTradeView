@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import jwt from 'jsonwebtoken';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JWT_SECRET } from '../config';
 import { __setSqliteDbForTest } from '../services/db';
 import {
@@ -35,8 +35,39 @@ describe('authSessionService', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
     __setSqliteDbForTest(null);
     db.close();
+  });
+
+  it('shares pending reads, checks again after settlement, and observes expiry', async () => {
+    const token = await createAuthSessionToken('user-1', 'USER');
+    const query = vi.spyOn(db, 'prepare');
+    const claims = await Promise.all(Array.from({ length: 12 }, () => verifyAuthSessionToken(token)));
+    expect(claims.every((claim) => claim.jti === claims[0].jti)).toBe(true);
+    expect(query).toHaveBeenCalledTimes(1);
+    await verifyAuthSessionToken(token);
+    expect(query).toHaveBeenCalledTimes(2);
+    db.prepare("UPDATE auth_sessions SET expires_at = '2001-01-01T00:00:00Z'").run();
+    await expect(verifyAuthSessionToken(token)).rejects.toThrow('InvalidAuthSession');
+  });
+
+  it('keeps a timed-out read shared until its database promise settles', async () => {
+    const token = await createAuthSessionToken('user-1', 'USER');
+    let finish!: (value: null) => void;
+    const delayed = new Promise<null>((resolve) => { finish = resolve; });
+    const query = vi.spyOn(db, 'prepare').mockReturnValueOnce({ get: () => delayed } as never);
+    vi.useFakeTimers();
+    const first = expect(verifyAuthSessionToken(token)).rejects.toThrow('AuthSessionLookupTimeout');
+    await vi.advanceTimersByTimeAsync(3000);
+    await first;
+    const retry = expect(verifyAuthSessionToken(token)).rejects.toThrow('InvalidAuthSession');
+    expect(query).toHaveBeenCalledTimes(1);
+    finish(null);
+    await retry;
+    await expect(verifyAuthSessionToken(token)).resolves.toMatchObject({ id: 'user-1' });
+    expect(query).toHaveBeenCalledTimes(2);
   });
 
   it('binds a signed JWT to an active database session and rejects it after logout', async () => {

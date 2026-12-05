@@ -723,6 +723,9 @@ CREATE INDEX IF NOT EXISTS idx_value_history_recorded_channel ON value_history(r
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON push_subscriptions(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_push_subscriptions_endpoint ON push_subscriptions(endpoint);
 CREATE INDEX IF NOT EXISTS idx_card_reports_status ON card_reports(status);
+-- online-index idx_card_reports_channel
+CREATE INDEX IF NOT EXISTS idx_card_reports_channel ON card_reports(channel_id);
+-- end-online
 
 CREATE TABLE IF NOT EXISTS system_configs (
     key TEXT PRIMARY KEY,
@@ -1327,15 +1330,15 @@ DROP FUNCTION IF EXISTS finalize_trade(INTEGER, TEXT);
 
 -- 카드 판매: 삭제 대상 카드의 별 배율을 반영해 포인트 지급까지 단일 트랜잭션으로 처리
 DROP FUNCTION IF EXISTS sell_cards_atomic(TEXT, JSONB);
+-- online-function sell_cards_atomic
 CREATE OR REPLACE FUNCTION sell_cards_atomic(
   p_user_id TEXT, p_request_id TEXT, p_fingerprint TEXT, p_actions JSONB
 ) RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE
-  item JSONB;
-  cid TEXT;
-  wanted INTEGER;
-  removed INTEGER;
-  earned INTEGER := 0;
+  channels TEXT[];
+  requested_total BIGINT;
+  valid_counts BOOLEAN;
+  earned INTEGER;
   remainder INTEGER;
   tickets INTEGER;
   receipt card_sale_receipts%ROWTYPE;
@@ -1343,10 +1346,13 @@ BEGIN
   IF jsonb_typeof(p_actions) IS DISTINCT FROM 'array' OR jsonb_array_length(p_actions) = 0 THEN
     RAISE EXCEPTION 'INVALID_SALE';
   END IF;
-  FOR cid IN SELECT DISTINCT a->>'channelId' FROM jsonb_array_elements(p_actions) a ORDER BY 1 LOOP
-    PERFORM pg_advisory_xact_lock(hashtext('economy:streamer-card:' || cid));
-    PERFORM channel_id FROM streamers WHERE channel_id = cid FOR UPDATE;
-  END LOOP;
+  SELECT array_agg(DISTINCT a."channelId" ORDER BY a."channelId"), sum(a.count),
+         bool_and(coalesce(a.count > 0, FALSE))
+    INTO channels, requested_total, valid_counts
+    FROM jsonb_to_recordset(p_actions) AS a("channelId" TEXT, count BIGINT);
+  PERFORM pg_advisory_xact_lock(hashtext('economy:streamer-card:' || c.cid))
+    FROM unnest(channels) AS c(cid) ORDER BY c.cid;
+  PERFORM channel_id FROM streamers WHERE channel_id = ANY(channels) ORDER BY channel_id FOR UPDATE;
   SELECT ticket_fragments INTO remainder FROM users WHERE id = p_user_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'USER_NOT_FOUND'; END IF;
   SELECT * INTO receipt FROM card_sale_receipts WHERE user_id = p_user_id AND request_id = p_request_id;
@@ -1356,27 +1362,29 @@ BEGIN
       'ticket_fragments', receipt.ticket_fragments, 'tickets_granted', receipt.tickets_granted);
   END IF;
 
-  FOR item IN SELECT value FROM jsonb_array_elements(p_actions) LOOP
-    wanted := (item->>'count')::INTEGER;
-    IF wanted IS NULL OR wanted <= 0 THEN RAISE EXCEPTION 'INVALID_SALE'; END IF;
-    WITH picked AS (
-      SELECT id FROM user_cards
-       WHERE user_id = p_user_id AND channel_id = item->>'channelId'
-         AND COALESCE(star, 0) = (item->>'star')::INTEGER AND NOT COALESCE(is_locked, FALSE)
-         AND border_item_id IS NULL AND name_effect_item_id IS NULL
-       ORDER BY id LIMIT wanted FOR UPDATE
-    ), sold AS (
-      DELETE FROM user_cards WHERE id IN (SELECT id FROM picked)
-      RETURNING id, channel_id, serial_number, star
-    )
-    INSERT INTO asset_event_logs (user_id, asset_type, action, quantity, source_type, source_id,
-                                  reason, card_id, channel_id, serial_number, star)
-      SELECT p_user_id, 'card', 'delete', 1, 'card_sell', p_request_id, 'card_sell_delete',
-             id, channel_id, serial_number, star FROM sold;
-    GET DIAGNOSTICS removed = ROW_COUNT;
-    IF removed <> wanted THEN RAISE EXCEPTION 'CARD_SHORTAGE'; END IF;
-    earned := earned + removed;
-  END LOOP;
+  IF NOT valid_counts THEN RAISE EXCEPTION 'INVALID_SALE'; END IF;
+  WITH requested AS (
+    SELECT a."channelId" AS channel_id, a.star, sum(a.count)::bigint AS wanted
+      FROM jsonb_to_recordset(p_actions) AS a("channelId" TEXT, star INTEGER, count BIGINT)
+      GROUP BY a."channelId", a.star
+  ), picked AS (
+    SELECT card.id FROM requested r CROSS JOIN LATERAL (
+      SELECT uc.id FROM user_cards uc
+       WHERE uc.user_id = p_user_id AND uc.channel_id = r.channel_id
+         AND COALESCE(uc.star, 0) = r.star AND NOT COALESCE(uc.is_locked, FALSE)
+         AND uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL
+       ORDER BY uc.id LIMIT r.wanted FOR UPDATE
+    ) card
+  ), sold AS (
+    DELETE FROM user_cards uc USING picked WHERE uc.id = picked.id
+    RETURNING uc.id, uc.channel_id, uc.serial_number, uc.star
+  )
+  INSERT INTO asset_event_logs (user_id, asset_type, action, quantity, source_type, source_id,
+                               reason, card_id, channel_id, serial_number, star)
+    SELECT p_user_id, 'card', 'delete', 1, 'card_sell', p_request_id, 'card_sell_delete',
+           id, channel_id, serial_number, star FROM sold;
+  GET DIAGNOSTICS earned = ROW_COUNT;
+  IF earned <> requested_total THEN RAISE EXCEPTION 'CARD_SHORTAGE'; END IF;
   tickets := (earned + remainder) / 3;
   remainder := (earned + remainder) % 3;
   UPDATE users SET ticket_fragments = remainder, bonus_free_draw_tickets = bonus_free_draw_tickets + tickets
@@ -1386,6 +1394,7 @@ BEGIN
   RETURN jsonb_build_object('fragments_earned', earned, 'ticket_fragments', remainder, 'tickets_granted', tickets);
 END;
 $$;
+-- end-online
 
 -- The backend checks the authenticated actor before inserting. Protect the registration
 -- block in the same channel lock as the insertion for concurrent PostgREST requests.
@@ -1403,13 +1412,15 @@ DROP TRIGGER IF EXISTS lite_check_registration ON streamers;
 CREATE TRIGGER lite_check_registration BEFORE INSERT ON streamers
 FOR EACH ROW EXECUTE FUNCTION guard_streamer_registration();
 
+-- online-function settle_streamer_card_deletion
 CREATE OR REPLACE FUNCTION settle_streamer_card_deletion(
   cid TEXT, expected_lifecycle TEXT, prevent_registration BOOLEAN, block_reason TEXT, actor_id TEXT
 ) RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE
   lifecycle TEXT;
   holders JSONB := '[]'::jsonb;
-  removed INTEGER := 0;
+  removed BIGINT;
+  credited_count BIGINT;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('economy:streamer-card:' || cid));
   SELECT lifecycle_id INTO lifecycle FROM streamers WHERE channel_id = cid FOR UPDATE;
@@ -1417,40 +1428,46 @@ BEGIN
   IF expected_lifecycle IS NOT NULL AND lifecycle IS DISTINCT FROM expected_lifecycle THEN
     RAISE EXCEPTION 'STREAMER_LIFECYCLE_CHANGED';
   END IF;
-  PERFORM id FROM users WHERE id IN (SELECT user_id FROM user_cards WHERE channel_id = cid)
-    ORDER BY id FOR UPDATE;
-  WITH rewards AS (
+  -- The actual deleted rows supply both the audit and the reward, including
+  -- the final owner, star and cosmetics if an inventory update was in flight.
+  WITH deleted AS (
+    DELETE FROM user_cards WHERE channel_id = cid
+    RETURNING id, user_id, channel_id, serial_number, star, border_item_id, name_effect_item_id
+  ), rewards AS (
     SELECT user_id, COUNT(*)::integer AS deleted_count, SUM(1 + COALESCE(star,0))::integer AS earned
-      FROM user_cards WHERE channel_id = cid GROUP BY user_id
+      FROM deleted GROUP BY user_id
   ), grants AS (
     SELECT r.*, (u.ticket_fragments + r.earned) / 3 AS tickets, (u.ticket_fragments + r.earned) % 3 AS remainder
       FROM rewards r JOIN users u ON u.id = r.user_id
+      ORDER BY u.id FOR NO KEY UPDATE OF u
   ), credited AS (
     UPDATE users u SET ticket_fragments = g.remainder, bonus_free_draw_tickets = u.bonus_free_draw_tickets + g.tickets
       FROM grants g WHERE u.id = g.user_id
       RETURNING u.id AS user_id, g.deleted_count, g.earned AS fragments_earned,
                 g.tickets AS tickets_granted, g.remainder AS ticket_fragments
-  )
-  SELECT COALESCE(jsonb_agg(to_jsonb(credited) ORDER BY user_id), '[]'::jsonb) INTO holders FROM credited;
-  INSERT INTO asset_event_logs (user_id, asset_type, action, quantity, balance_after,
+  ), logged_rewards AS (
+    INSERT INTO asset_event_logs (user_id, asset_type, action, quantity, balance_after,
                                 source_type, source_id, reason, channel_id, metadata)
     SELECT r.user_id, 'fragment', 'add', r.fragments_earned, r.ticket_fragments, 'card_delete_refund',
            cid, 'streamer_card_fragment_compensation', cid,
            jsonb_build_object('lifecycle_id',lifecycle,'tickets_granted',r.tickets_granted)
-      FROM jsonb_to_recordset(holders) AS r(user_id text, fragments_earned int, ticket_fragments int, tickets_granted int);
-  INSERT INTO asset_event_logs (user_id, asset_type, action, quantity, source_type, source_id, reason,
+      FROM credited r
+  ), logged_cards AS (
+    INSERT INTO asset_event_logs (user_id, asset_type, action, quantity, source_type, source_id, reason,
                                card_id, channel_id, serial_number, star, item_id)
     SELECT uc.user_id, event.asset, 'delete', 1, 'streamer_delete', cid, event.reason,
            uc.id, uc.channel_id, uc.serial_number, uc.star, event.item_id
-      FROM user_cards uc CROSS JOIN LATERAL (VALUES
+      FROM deleted uc CROSS JOIN LATERAL (VALUES
         ('card', 'streamer_card_delete', NULL::integer),
         ('cosmetic', 'streamer_card_equipped_cosmetic_delete', uc.border_item_id),
         ('cosmetic', 'streamer_card_equipped_cosmetic_delete', uc.name_effect_item_id)
       ) AS event(asset, reason, item_id)
-      WHERE uc.channel_id = cid AND (event.asset = 'card' OR event.item_id IS NOT NULL);
-  DELETE FROM user_cards WHERE channel_id = cid;
-  GET DIAGNOSTICS removed = ROW_COUNT;
-  IF removed <> (SELECT COALESCE(SUM((r->>'deleted_count')::int),0) FROM jsonb_array_elements(holders) r) THEN
+      WHERE event.asset = 'card' OR event.item_id IS NOT NULL
+  )
+  SELECT COALESCE(jsonb_agg(to_jsonb(credited) ORDER BY user_id), '[]'::jsonb),
+         COALESCE(SUM(deleted_count), 0), (SELECT COUNT(*) FROM deleted)
+    INTO holders, credited_count, removed FROM credited;
+  IF removed <> credited_count OR EXISTS (SELECT 1 FROM user_cards WHERE channel_id = cid) THEN
     RAISE EXCEPTION 'CARD_SETTLEMENT_MISMATCH';
   END IF;
   IF prevent_registration THEN
@@ -1462,6 +1479,7 @@ BEGIN
   RETURN jsonb_build_object('already_settled', FALSE, 'users', holders);
 END;
 $$;
+-- end-online
 
 DROP FUNCTION IF EXISTS fuse_card_atomic(TEXT,TEXT,INTEGER);
 CREATE OR REPLACE FUNCTION fuse_card_atomic_v2(p_user_id TEXT, p_channel_id TEXT, p_star INTEGER, p_materials JSONB)
@@ -2006,6 +2024,10 @@ CREATE TABLE IF NOT EXISTS market_listings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_market_listings_status ON market_listings(status);
+-- Cascading card deletion must find listings of every status.
+-- online-index idx_market_listings_card
+CREATE INDEX IF NOT EXISTS idx_market_listings_card ON market_listings(user_card_id);
+-- end-online
 CREATE INDEX IF NOT EXISTS idx_market_listings_created ON market_listings(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_market_listings_pending_created_latest ON market_listings(created_at DESC, id DESC) WHERE status = 'PENDING';
 CREATE INDEX IF NOT EXISTS idx_market_listings_pending_oldest ON market_listings(created_at ASC, id ASC) WHERE status = 'PENDING';

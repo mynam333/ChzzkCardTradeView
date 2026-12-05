@@ -1,4 +1,6 @@
-import { getMysqlDb } from '../../services/db';
+import { buildNotificationBatch } from '../notificationBatch';
+import type { NotificationRecipient } from '../interfaces';
+import { getMysqlDb, getSqlDialect } from '../../services/db';
 import { INotificationRepository, AppNotification } from '../interfaces';
 
 export class MysqlNotificationRepository implements INotificationRepository {
@@ -18,6 +20,23 @@ export class MysqlNotificationRepository implements INotificationRepository {
       deleted_at: row.deleted_at ?? null,
       created_at: row.created_at
     };
+  }
+
+  async createForUsers(recipients: NotificationRecipient[], title: string, link: string, groupKey: string): Promise<AppNotification[]> {
+    if (!recipients.length) return [];
+    const { sql, params } = buildNotificationBatch(recipients, title, link, groupKey);
+    const db = this.getDb();
+    if (getSqlDialect() === 'postgres') {
+      const rows = await db.all(sql + ' RETURNING *', ...params);
+      return rows.map(row => this.mapRow(row));
+    }
+    return db.transaction(async tx => {
+      await tx.run(sql, ...params);
+      const ids = recipients.map(r => r.user_id);
+      const placeholders = ids.map(() => '?').join(',');
+      const rows = await tx.all('SELECT * FROM notifications WHERE user_id IN (' + placeholders + ') AND group_key = ?', ...ids, groupKey);
+      return rows.map(row => this.mapRow(row));
+    });
   }
 
   async create(n: Pick<AppNotification, 'user_id' | 'title' | 'body' | 'link'> & { group_key?: string | null }): Promise<AppNotification> {

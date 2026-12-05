@@ -316,7 +316,7 @@ export interface ICouponRepository {
 
 // 4. 신고 리포지토리 인터페이스
 export interface IReportRepository {
-  findAll(): Promise<CardReport[]>;
+  findAll(filter?: { pending: true; channelId?: string }): Promise<CardReport[]>;
   findById(reportId: number): Promise<CardReport | null>;
   create(report: CardReport): Promise<CardReport>;
   updateStatus(reportId: number, status: 'resolved' | 'rejected'): Promise<void>;
@@ -349,7 +349,10 @@ export interface AppNotification {
   created_at?: string;
 }
 
+export type NotificationRecipient = { user_id: string; body: string };
+
 export interface INotificationRepository {
+  createForUsers(recipients: NotificationRecipient[], title: string, link: string, groupKey: string): Promise<AppNotification[]>;
   create(n: Pick<AppNotification, 'user_id' | 'title' | 'body' | 'link'> & { group_key?: string | null }): Promise<AppNotification>;
   upsertByGroupKey(n: Pick<AppNotification, 'user_id' | 'title' | 'body' | 'link'> & { group_key: string }): Promise<AppNotification>;
   findByUser(userId: string, limit: number): Promise<AppNotification[]>;
