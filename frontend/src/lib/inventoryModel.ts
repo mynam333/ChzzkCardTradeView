@@ -4,6 +4,7 @@ export interface InventoryStreamer {
   channel_id?: string;
   name?: string;
   is_active?: boolean;
+  serial_number?: number | null;
 }
 
 export interface InventoryCard {
@@ -40,6 +41,7 @@ export interface InventoryGroup<Card extends InventoryCard = InventoryCard> {
 }
 
 export type InventorySort =
+  | 'serial-asc'
   | 'name-asc'
   | 'name-desc'
   | 'acquired-desc'
@@ -97,9 +99,15 @@ export const getInventoryGroupKey = (card: InventoryCard) =>
     : inventoryCardKey(card.channel_id, normalizedStar(card.star));
 
 const buildCardComparator = <Card extends InventoryCard>(sortBy: InventorySort) => (a: Card, b: Card) => {
+  if (sortBy === 'serial-asc') {
+    const serialA = a.streamer?.serial_number || Infinity;
+    const serialB = b.streamer?.serial_number || Infinity;
+    if (serialA !== serialB) return serialA - serialB;
+  }
   const favA = a.favorite_order ?? Number.POSITIVE_INFINITY;
   const favB = b.favorite_order ?? Number.POSITIVE_INFINITY;
   if (favA !== favB) return favA - favB;
+  if (sortBy === 'serial-asc' || sortBy === 'count-desc') return 0;
 
   const nameA = a.streamer?.name || '';
   const nameB = b.streamer?.name || '';
@@ -122,8 +130,6 @@ const buildCardComparator = <Card extends InventoryCard>(sortBy: InventorySort) 
       return starB - starA || byNameAsc;
     case 'star-asc':
       return starA - starB || byNameAsc;
-    case 'count-desc':
-      return 0;
     case 'acquired-desc':
     default:
       return timeB - timeA || idB - idA;
@@ -261,11 +267,10 @@ export function filterAndSortInventoryGroups<Card extends InventoryCard>(
 
   const compareCards = buildCardComparator<Card>(sortBy);
   return visible.sort((a, b) => {
-    const favA = a.card.favorite_order ?? Number.POSITIVE_INFINITY;
-    const favB = b.card.favorite_order ?? Number.POSITIVE_INFINITY;
-    if (favA !== favB) return favA - favB;
-    if (sortBy === 'count-desc' && a.count !== b.count) return b.count - a.count;
-    return compareCards(a.card, b.card) || a.originalIndex - b.originalIndex;
+    const order = compareCards(a.card, b.card);
+    if (order) return order;
+    if (sortBy === 'count-desc') return b.count - a.count || a.originalIndex - b.originalIndex;
+    return a.originalIndex - b.originalIndex;
   });
 }
 

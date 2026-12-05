@@ -793,6 +793,7 @@ export const GachaTab: React.FC = () => {
               <option value="acquired-desc">최신 획득순</option>
               <option value="acquired-asc">과거 획득순</option>
               <option value="count-desc">카드 수 많은 순</option>
+              <option value="serial-asc">카드 번호 낮은 순</option>
               <option value="name-asc">이름 가나다순</option>
               <option value="name-desc">이름 역순</option>
               <option value="star-desc">등급 높은순</option>

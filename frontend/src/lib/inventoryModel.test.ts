@@ -75,6 +75,23 @@ describe('inventory model indexing', () => {
 });
 
 describe('inventory filtering and stable group sorting', () => {
+  it('표시 번호를 전체 보관함에서 숫자순으로 정렬하고 같은 번호 안에서 즐겨찾기를 우선한다', () => {
+    const cards = [
+      makeCard(1, { channel_id: 'last', streamer: { serial_number: 9999 }, favorite_order: 0 }),
+      makeCard(2, { channel_id: 'legacy', streamer: { serial_number: null } }),
+      makeCard(3, { channel_id: 'ten', streamer: { serial_number: 10 } }),
+      makeCard(4, { channel_id: 'two', streamer: { serial_number: 2 } }),
+      makeCard(5, { channel_id: 'two', streamer: { serial_number: 2 }, border_item_id: 6, favorite_order: 1 }),
+      makeCard(6, { channel_id: 'one', streamer: { serial_number: 1 } }),
+      makeCard(7, { channel_id: 'zero', streamer: { serial_number: 0 } }),
+      makeCard(8, { channel_id: 'two', streamer: { serial_number: 2 } })
+    ];
+    const result = filterAndSortInventoryGroups(buildInventoryModel(cards).groups, { sortBy: 'serial-asc' });
+    expect(result.map(group => [group.card.id, group.count])).toEqual([
+      [6, 1], [5, 1], [4, 2], [3, 1], [1, 1], [2, 1], [7, 1]
+    ]);
+  });
+
   it('획득 오름차순/내림차순에 맞는 그룹 대표 카드를 선택하고 즐겨찾기를 우선한다', () => {
     const old = makeCard(1, { acquired_at: '2024-01-01T00:00:00.000Z' });
     const newest = makeCard(2, { acquired_at: '2024-03-01T00:00:00.000Z' });
