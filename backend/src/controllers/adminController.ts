@@ -5,7 +5,6 @@ import {
   reportRepository,
   couponRepository,
   userCardRepository,
-  tradeRepository,
   systemConfigRepository,
   titleRepository
 } from '../repositories';
@@ -13,7 +12,7 @@ import { AuthenticatedRequest } from '../middlewares/admin';
 import { IS_PRODUCTION } from '../config';
 import { sendPushToUser } from './pushController';
 import { deleteLocalUploadByUrl } from '../services/imageService';
-import { clearDrawPoolCache, clearRankingCaches, scheduleUserRankingRefresh } from './playController';
+import { clearDrawPoolCache } from './playController';
 import { publishRealtimeEvent } from '../services/realtimeStream';
 import { CardReport, Streamer } from '../repositories/interfaces';
 import { listPointLedgerForUser } from '../services/pointLedger';
@@ -30,13 +29,6 @@ import {
 } from '../services/puzzleImageExclusionService';
 import { getSiteInsights, normalizeInsightsGranularity, normalizeInsightsRange } from '../services/siteInsightsService';
 import { createRealtimeNotification } from '../services/notificationDelivery';
-import {
-  getMarketListingLimit as readMarketListingLimit,
-  saveMarketListingLimit,
-  parseMarketListingLimit,
-  MIN_MARKET_LISTING_LIMIT,
-  MAX_MARKET_LISTING_LIMIT
-} from '../services/marketListingLimit';
 import {
   getMinigameRewardConfig,
   saveMinigameRewardConfig
@@ -145,8 +137,8 @@ const deleteStreamerWithCompensation = async (
     if (userCompensation.deleted_count <= 0) continue;
     const title = '보유 카드 삭제 및 보상 지급';
     const body = formatCardDeletionCompensationBody(streamer.name, userCompensation);
-    sendPushToUser(userCompensation.user_id, title, body, '/shop').catch(() => { /* 푸시 실패는 정산을 되돌리지 않습니다. */ });
-    createRealtimeNotification({ user_id: userCompensation.user_id, title, body, link: 'shop' }).catch(() => { /* 무시 */ });
+    sendPushToUser(userCompensation.user_id, title, body, '/inventory').catch(() => { /* 푸시 실패는 정산을 되돌리지 않습니다. */ });
+    createRealtimeNotification({ user_id: userCompensation.user_id, title, body, link: 'inventory' }).catch(() => { /* 무시 */ });
   }
 
   for (const report of pendingReports) {
@@ -163,23 +155,11 @@ const deleteStreamerWithCompensation = async (
     affected_users: compensation.affected_users,
     cards_removed: compensation.cards_removed,
     total_free_draw_tickets_granted: compensation.total_free_draw_tickets_granted,
-    total_point_refunded: compensation.total_point_refunded,
-    high_value_cards_refunded: compensation.high_value_cards_refunded,
-    ticket_compensated_cards: compensation.ticket_compensated_cards,
-    draw_cost: compensation.draw_cost,
-    cancelled_trades: compensation.cancelled_trades,
-    cancelled_listings: compensation.cancelled_listings,
-    refunded_market_bid_points: compensation.refunded_market_bid_points,
+    total_fragments_earned: compensation.total_fragments_earned,
     registration_blocked: options.preventReregistration === true
   };
 };
 
-/**
- * 특정 스트리머의 카드를 전량 삭제(스트리머 폐기)하고, 보유자에게 카드 가치 기준 보상 지급
- * - 카드 가치가 뽑기 비용보다 높으면 해당 카드 가치만큼 포인트 환불
- * - 그 외 카드는 기존처럼 보유자당 추가 무료 소환 티켓 1장 지급
- * - 이후 해당 스트리머의 카드를 모두 삭제하고 스트리머 레코드도 제거(시세이력/신고 CASCADE)
- */
 export const deleteStreamerCards = async (req: Request, res: Response) => {
   const { channel_id } = req.params;
   const preventReregistration = req.body?.prevent_reregistration === true;
@@ -201,23 +181,16 @@ export const deleteStreamerCards = async (req: Request, res: Response) => {
       blockedBy: (req as AuthenticatedRequest).user?.id || null
     });
     clearDrawPoolCache();
-    clearRankingCaches();
     const summary = formatCardDeletionCompensationSummary(result);
 
     return res.status(200).json({
-      message: `'${streamer.name}' 스트리머 카드를 삭제했습니다. 보유자 ${result.affected_users}명에게 ${summary} 보상을 지급하고, 교환 ${result.cancelled_trades}건·매물 ${result.cancelled_listings}건을 취소했습니다.${result.refunded_market_bid_points > 0 ? ` 경매 입찰 예약금 ${result.refunded_market_bid_points.toLocaleString()} P도 환불했습니다.` : ''} (삭제 카드 ${result.cards_removed}장)${preventReregistration ? ' 재등록 금지도 적용했습니다.' : ''}`,
+      message: `'${streamer.name}' 카드 ${result.cards_removed}장을 삭제하고 보유자 ${result.affected_users}명에게 ${summary}을 지급했습니다.`,
       channel_id,
       affected_users: result.affected_users,
       cards_removed: result.cards_removed,
-      compensation_type: 'card_value_or_free_draw_ticket',
+      compensation_type: 'ticket_fragments',
       total_free_draw_tickets_granted: result.total_free_draw_tickets_granted,
-      total_point_refunded: result.total_point_refunded,
-      high_value_cards_refunded: result.high_value_cards_refunded,
-      ticket_compensated_cards: result.ticket_compensated_cards,
-      draw_cost: result.draw_cost,
-      cancelled_trades: result.cancelled_trades,
-      cancelled_listings: result.cancelled_listings,
-      refunded_market_bid_points: result.refunded_market_bid_points,
+      total_fragments_earned: result.total_fragments_earned,
       registration_blocked: preventReregistration
     });
   } catch (err: any) {
@@ -271,9 +244,9 @@ export const deleteMissingProfileImageStreamers = async (req: Request, res: Resp
         deleted_streamers: 0,
         affected_users: 0,
         cards_removed: 0,
-        compensation_type: 'card_value_or_free_draw_ticket',
+        compensation_type: 'ticket_fragments',
         total_free_draw_tickets_granted: 0,
-        total_point_refunded: 0,
+        total_fragments_earned: 0,
         results: []
       });
     }
@@ -283,32 +256,25 @@ export const deleteMissingProfileImageStreamers = async (req: Request, res: Resp
     for (const streamer of streamers) {
       const result = await deleteStreamerWithCompensation(streamer, {
         pendingReports,
-        reportDetail: '프로필 이미지가 설정되지 않은 스트리머 정리로 카드가 삭제되었고 보유자에게 카드 가치 기준 보상이 지급되었습니다.'
+        reportDetail: '프로필 이미지가 설정되지 않은 스트리머 정리로 카드가 삭제되었고 보유자에게 티켓 조각이 지급되었습니다.'
       });
       results.push(result);
     }
     clearDrawPoolCache();
-    clearRankingCaches();
 
     const affectedUsers = results.reduce((sum, item) => sum + item.affected_users, 0);
     const cardsRemoved = results.reduce((sum, item) => sum + item.cards_removed, 0);
     const ticketsGranted = results.reduce((sum, item) => sum + item.total_free_draw_tickets_granted, 0);
-    const pointsRefunded = results.reduce((sum, item) => sum + item.total_point_refunded, 0);
-    const cancelledTrades = results.reduce((sum, item) => sum + item.cancelled_trades, 0);
-    const cancelledListings = results.reduce((sum, item) => sum + item.cancelled_listings, 0);
-    const refundedMarketBidPoints = results.reduce((sum, item) => sum + item.refunded_market_bid_points, 0);
+    const fragmentsEarned = results.reduce((sum, item) => sum + item.total_fragments_earned, 0);
 
     return res.status(200).json({
-      message: `프로필 이미지가 설정되지 않은 스트리머 ${results.length}명을 삭제했습니다. 보유자 보상 ${formatCardDeletionCompensationSummary({ total_point_refunded: pointsRefunded, total_free_draw_tickets_granted: ticketsGranted })}, 삭제 카드 ${cardsRemoved}장, 교환 ${cancelledTrades}건·매물 ${cancelledListings}건 취소${refundedMarketBidPoints > 0 ? `, 입찰 예약금 ${refundedMarketBidPoints.toLocaleString()} P 환불` : ''}.`,
+      message: `스트리머 ${results.length}명의 카드 ${cardsRemoved}장을 삭제하고 티켓 조각 ${fragmentsEarned}개를 지급했습니다.`,
       deleted_streamers: results.length,
       affected_users: affectedUsers,
       cards_removed: cardsRemoved,
-      compensation_type: 'card_value_or_free_draw_ticket',
+      compensation_type: 'ticket_fragments',
       total_free_draw_tickets_granted: ticketsGranted,
-      total_point_refunded: pointsRefunded,
-      cancelled_trades: cancelledTrades,
-      cancelled_listings: cancelledListings,
-      refunded_market_bid_points: refundedMarketBidPoints,
+      total_fragments_earned: fragmentsEarned,
       results
     });
   } catch (err: any) {
@@ -504,7 +470,6 @@ export const bulkUpdateBans = async (req: Request, res: Response) => {
         results.push(userId);
       }
     }
-    if (results.length > 0) scheduleUserRankingRefresh('admin_bulk_ban');
 
     return res.status(200).json({
       message: `${results.length}명의 사용자 제재가 수정되었습니다.`,
@@ -563,7 +528,6 @@ export const banUser = async (req: Request, res: Response) => {
 
     const bannedUntilIso = banDate.toISOString();
     await userRepository.updateBanStatus(user_id, bannedUntilIso, reason);
-    scheduleUserRankingRefresh('admin_ban_user');
 
     return res.status(200).json({
       message: `사용자(${targetUser.username})가 제재 처리되었습니다.`,
@@ -592,7 +556,6 @@ export const unbanUser = async (req: Request, res: Response) => {
     }
 
     await userRepository.updateBanStatus(user_id, null);
-    scheduleUserRankingRefresh('admin_unban_user');
 
     return res.status(200).json({
       message: `사용자(${targetUser.username})의 제재가 해제되어 정상 정상 활동이 가능합니다.`,
@@ -729,11 +692,10 @@ export const excludeReportImageFromPuzzle = async (req: AuthenticatedRequest, re
  */
 export const getAdminStats = async (req: Request, res: Response) => {
   try {
-    const [userCount, streamerCount, cardCount, completedTrades, pendingReports] = await Promise.all([
+    const [userCount, streamerCount, cardCount, pendingReports] = await Promise.all([
       userRepository.count(),
       streamerRepository.count(),
       userCardRepository.count(),
-      tradeRepository.countCompleted(),
       reportRepository.countPending()
     ]);
 
@@ -741,7 +703,6 @@ export const getAdminStats = async (req: Request, res: Response) => {
       user_count: userCount,
       streamer_count: streamerCount,
       card_distributed: cardCount,
-      completed_trades: completedTrades,
       pending_reports: pendingReports
     });
   } catch (err: any) {
@@ -830,7 +791,6 @@ export const resetUserStatusMessage = async (req: Request, res: Response) => {
     }
 
     await userRepository.updateStatusMessage(user_id, null);
-    scheduleUserRankingRefresh('admin_status_message_reset');
     return res.status(200).json({
       message: `${targetUser.username}님의 상태 메시지를 초기화했습니다.`,
       user_id,
@@ -1056,53 +1016,6 @@ export const setMinigameRewards = async (req: Request, res: Response) => {
 
 /**
  * 오픈마켓 사용자별 동시 판매 등록 한도 조회
- */
-export const getMarketListingLimit = async (_req: Request, res: Response) => {
-  try {
-    const limit = await readMarketListingLimit();
-    return res.status(200).json({
-      limit,
-      min: MIN_MARKET_LISTING_LIMIT,
-      max: MAX_MARKET_LISTING_LIMIT
-    });
-  } catch (err: any) {
-    return res.status(500).json({
-      error: 'InternalServerError',
-      message: '마켓 등록 한도 조회 실패',
-      details: IS_PRODUCTION ? undefined : err.message
-    });
-  }
-};
-
-/**
- * 오픈마켓 사용자별 동시 판매 등록 한도 저장
- */
-export const setMarketListingLimit = async (req: Request, res: Response) => {
-  const limit = parseMarketListingLimit(req.body?.limit);
-  if (limit === null) {
-    return res.status(400).json({
-      error: 'BadRequest',
-      message: `마켓 등록 한도는 ${MIN_MARKET_LISTING_LIMIT}~${MAX_MARKET_LISTING_LIMIT} 사이의 정수여야 합니다.`
-    });
-  }
-
-  try {
-    await saveMarketListingLimit(limit);
-    return res.status(200).json({
-      message: `마켓 동시 등록 한도가 사용자당 ${limit}장으로 변경되었습니다.`,
-      limit
-    });
-  } catch (err: any) {
-    return res.status(500).json({
-      error: 'InternalServerError',
-      message: '마켓 등록 한도 저장 실패',
-      details: IS_PRODUCTION ? undefined : err.message
-    });
-  }
-};
-
-/**
- * 16. 점검 상태 조회 (모든 유저 가능)
  */
 export const getMaintenanceStatus = async (req: Request, res: Response) => {
   try {

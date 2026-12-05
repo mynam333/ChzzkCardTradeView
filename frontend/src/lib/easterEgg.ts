@@ -2,7 +2,7 @@ export type EasterEggTerminalCode = 'lostCard' | 'terminalLog' | 'liveSignal';
 
 export type DailyFortune = {
   grade: '잔잔한 신호' | '반짝이는 신호' | 'LIVE 신호' | 'No.0000 신호';
-  luckyTab: '상점' | '보관함' | '랭킹' | '미니게임' | '친구' | '내 정보';
+  luckyTab: '상점' | '보관함' | '업적&미션' | '미니게임' | '친구' | '내 정보';
   luckyColor: '민트' | '하늘색' | '노랑' | '분홍' | '흰색';
   message: string;
   caution: string;
@@ -119,7 +119,7 @@ const fortuneMessages = [
   '오래 안 본 카드가 생각보다 예뻐 보일 수 있습니다.',
   '관심 있던 카드가 자꾸 눈에 들어오는 날입니다.',
   '즐겨찾기 별표를 달아둘 카드가 생길 수 있습니다.',
-  '랭킹을 한 번 더 확인하면 재미있는 변화를 발견할 수 있습니다.',
+  '업적 보상을 받을 수 있는지 확인해 보세요.',
   '오늘의 최애 신호가 평소보다 선명합니다.',
   '카드 단말기가 잠깐 관리자도 모르는 표정을 지었습니다.',
   '없는 카드 번호가 오늘의 운세에 끼어들었습니다.'
@@ -141,7 +141,7 @@ export const getDailyFortune = (): DailyFortune => {
   const seed = hashString(`chikapo:${dateKey}`);
   const fortune: DailyFortune = {
     grade: pick(['잔잔한 신호', '반짝이는 신호', 'LIVE 신호', 'No.0000 신호'], seed, 0),
-    luckyTab: pick(['상점', '보관함', '랭킹', '미니게임', '친구', '내 정보'], seed, 7),
+    luckyTab: pick(['상점', '보관함', '업적&미션', '미니게임', '친구', '내 정보'], seed, 7),
     luckyColor: pick(['민트', '하늘색', '노랑', '분홍', '흰색'], seed, 13),
     message: pick(fortuneMessages, seed, 23),
     caution: pick(cautionMessages, seed, 31)

@@ -6,6 +6,8 @@ import inventoryPreviewCatalog from './inventoryPreviewCatalog.json';
 import {
   __resetCosmeticRuntimeForTests,
   borderClass,
+  cardImage,
+  hasCustomCardImage,
   cosmeticFrameConfig,
   ensureCosmeticCss,
   MAX_CONCURRENT_SVG_MOTION_AREA,
@@ -18,6 +20,22 @@ import {
   stripSvgSmilAnimationsExceptDataSvgIndexInCss,
   stripSvgSmilAnimationsInCss
 } from './cosmetics';
+
+describe('reportable card images', () => {
+  const streamer = { logo_url: '/default', custom_images: [null, '/proxy/custom', null] };
+  it('reports the custom image actually used at the current or lower star', () => {
+    expect(cardImage(streamer, 3)).toBe('/proxy/custom');
+    expect(hasCustomCardImage(streamer, 3)).toBe(true);
+    expect(hasCustomCardImage(streamer, 1)).toBe(true);
+    expect(hasCustomCardImage({ custom_image_url: '/legacy' }, 5)).toBe(true);
+  });
+  it('excludes default and banned images, even when the profile uses a proxy', () => {
+    expect(hasCustomCardImage(streamer, 0)).toBe(false);
+    expect(hasCustomCardImage({ logo_url: '/proxy/default' }, 5)).toBe(false);
+    expect(hasCustomCardImage({ ...streamer, is_image_banned: true }, 5)).toBe(false);
+    expect(cardImage({ ...streamer, is_image_banned: true }, 5)).toBe('/default');
+  });
+});
 
 afterEach(() => {
   __resetCosmeticRuntimeForTests();

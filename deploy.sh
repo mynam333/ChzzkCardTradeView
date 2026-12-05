@@ -617,6 +617,22 @@ if [ -d backend/dist ]; then
 fi
 mv backend/dist.next backend/dist
 
+# On the first Lite release, the old API and workers must stop before schema
+# updates or settlement. Later deployments keep the normal rolling reload.
+lite_pending=false
+"${NODE_BIN}" backend/dist/scripts/transitionToLite.js --check || {
+  status=$?
+  if [ "${status}" -ne 10 ]; then exit "${status}"; fi
+  lite_pending=true
+}
+if [ "${lite_pending}" = true ]; then
+  for app_name in "${API_APP_NAME}" ${WORKER_APP_NAMES}; do
+    if "${PM2_BIN}" describe "${app_name}" >/dev/null 2>&1; then
+      "${PM2_BIN}" stop "${app_name}"
+    fi
+  done
+fi
+
 if [ "${SKIP_SCHEMA:-false}" != "true" ] && command -v mysql >/dev/null 2>&1; then
   if [ -n "${DB_HOST_VALUE}" ] && [ -n "${DB_USER_VALUE}" ] && [ -n "${DB_NAME_VALUE}" ]; then
     echo "[deploy] apply mysql schema"
@@ -641,6 +657,9 @@ fi
 
 echo "[deploy] prepare weekly mission schema"
 "${NODE_BIN}" backend/dist/scripts/prepareWeeklyMissions.js
+if [ "${lite_pending}" = true ]; then
+  "${NODE_BIN}" backend/dist/scripts/transitionToLite.js
+fi
 
 echo "[deploy] reload api without downtime"
 if [ "${DEPLOY_RECOVERY_MODE:-false}" = "true" ]; then

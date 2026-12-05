@@ -4,28 +4,16 @@ import {
   streamerRepository,
   userCardRepository,
   systemConfigRepository,
-  marketRepository,
   titleRepository
 } from '../repositories';
 import { IS_PRODUCTION } from '../config';
 import { fuzzyScore } from '../utils/search';
-import { computeValueDrawWeights } from '../utils/gachaWeights';
 import { fetchChzzkChannelProfile, getValidUserAccessToken, fetchChzzkUserProfile, isPlaceholderProfileImageUrl } from '../services/chzzkService';
-import { getUserReservations } from './tradeController';
 import { clearSessionCookie } from '../services/sessionCookie';
 import { getActiveAccountInteractionRestriction } from '../services/accountInteractionRestriction';
 import { syncUserSubscriptionTitles } from '../services/subscriptionTitleService';
 import { createUserSessionEnrichment } from '../services/userSessionEnrichment';
-import { getDbMode, getMysqlDb, getSqliteDb, getSqlDialect } from '../services/db';
-import { acquireSchedulerLock } from '../services/schedulerLock';
 import { recordAchievementEvent } from '../services/achievementService';
-import { publishRealtimeEvent } from '../services/realtimeStream';
-import {
-  buildPostgresUserRankingSnapshotStaging,
-  isUserRankingSnapshotFresh,
-  readLatestUserRankingSnapshotAt,
-  syncPostgresUserRankingSnapshotTables
-} from '../services/userRankingSnapshot';
 import { compactUserCards } from '../services/userCardsCompactService';
 
 const DRAW_LOCKS = new Set<string>();
@@ -99,8 +87,6 @@ export const getStreamerLiveStatuses = async (_req: Request, res: Response) => {
 const PROFILE_SYNC_THROTTLE_MS = Math.max(60_000, Number(process.env.PROFILE_SYNC_THROTTLE_MS || 10 * 60_000));
 const PROFILE_SYNC_CACHE_RETENTION_MS = Math.max(PROFILE_SYNC_THROTTLE_MS, Number(process.env.PROFILE_SYNC_CACHE_RETENTION_MS || 24 * 60 * 60_000));
 const profileSyncAt = new Map<string, number>();
-const DRAW_POOL_CACHE_TTL = Math.max(5_000, Number(process.env.DRAW_POOL_CACHE_TTL_MS || 60_000));
-let drawPoolCache: { data: any[]; expiresAt: number } | null = null;
 let drawPoolInFlight: Promise<any[]> | null = null;
 
 const isDbStatementTimeout = (err: any): boolean => {
@@ -136,29 +122,20 @@ const findUserCardGroupsCoalesced = (userId: string): Promise<any[]> => {
 export const clearUserCardsInFlight = (userId: string) => {
   userCardsInFlight.delete(userId);
   userCardGroupsInFlight.delete(userId);
+  publicProfileCache.delete(userId);
 };
 
 const loadDrawPool = async (): Promise<any[]> => {
-  const now = Date.now();
-  if (drawPoolCache && drawPoolCache.expiresAt > now) {
-    return drawPoolCache.data;
-  }
   if (drawPoolInFlight) return drawPoolInFlight;
-
-  drawPoolInFlight = streamerRepository.findAll()
-    .then((streamers) => {
-      drawPoolCache = { data: streamers, expiresAt: Date.now() + DRAW_POOL_CACHE_TTL };
-      return streamers;
-    })
-    .finally(() => {
-      drawPoolInFlight = null;
-    });
-
-  return drawPoolInFlight;
+  const request = streamerRepository.findAll().finally(() => {
+    if (drawPoolInFlight === request) drawPoolInFlight = null;
+  });
+  drawPoolInFlight = request;
+  return request;
 };
 
 export const clearDrawPoolCache = () => {
-  drawPoolCache = null;
+  drawPoolInFlight = null;
 };
 
 const pruneProfileSyncCache = (now = Date.now()) => {
@@ -175,7 +152,6 @@ export const getPlayControllerStats = () => ({
   userCardsInFlight: userCardsInFlight.size,
   userCardGroupsInFlight: userCardGroupsInFlight.size,
   profileSyncCache: profileSyncAt.size,
-  drawPoolCached: !!drawPoolCache && drawPoolCache.expiresAt > Date.now(),
   drawPoolInFlight: !!drawPoolInFlight
 });
 
@@ -236,25 +212,39 @@ const getDrawSettings = async () => {
   return { drawCost, intervalHours, freeDrawMaxStack, segmentStartIso };
 };
 
-const pickWeightedStreamer = (streamers: any[], weights: number[], totalWeight: number) => {
-  let randomNum = Math.random() * totalWeight;
-  let luckyStreamer = streamers[0];
-  for (let i = 0; i < streamers.length; i++) {
-    randomNum -= weights[i];
-    if (randomNum <= 0) {
-      luckyStreamer = streamers[i];
-      break;
-    }
+export function pickUniformStreamer<T>(streamers: T[], random = Math.random): T | undefined {
+  return streamers[Math.floor(random() * streamers.length)];
+}
+
+async function drawFromPool(userId: string, streamers: any[], settings: Awaited<ReturnType<typeof getDrawSettings>>) {
+  // A channel can disappear between reading the pool and acquiring its database lock.
+  // Remove that candidate and draw uniformly from the remaining channels.
+  const candidates = streamers.slice();
+  while (candidates.length) {
+    const streamer = pickUniformStreamer(candidates)!;
+    const { segmentStartIso } = computeFreeDrawSegment(settings.intervalHours);
+    const draw = await userCardRepository.drawAtomic(userId, streamer.channel_id, settings.drawCost,
+      new Date().toISOString(), segmentStartIso, settings.freeDrawMaxStack, settings.intervalHours);
+    if (draw.reason !== 'CHANNEL_NOT_FOUND') return { streamer, draw };
+    candidates.splice(candidates.indexOf(streamer), 1);
   }
-  return luckyStreamer;
-};
+  return null;
+}
+
+function publicStreamer(streamer: any) {
+  if (!streamer) return streamer;
+  const { base_value, prev_value, activity_score, broadcast_multiplier, ...profile } = streamer;
+  return profile;
+}
+
+const publicCard = (card: any) => card.streamer ? { ...card, streamer: publicStreamer(card.streamer) } : card;
 
 const toDrawCardPayload = (draw: any, streamer: any) => ({
   id: draw.card?.id,
   channel_id: streamer.channel_id,
   serial_number: draw.card?.serial_number,
   acquired_at: new Date().toISOString(),
-  streamer
+  streamer: publicStreamer(streamer)
 });
 
 // 유저당 throttle 주기 내 1회만 치지직 프로필을 동기화합니다(외부 HTTP + DB write 절감).
@@ -361,6 +351,7 @@ export const getUserMe = async (req: Request, res: Response) => {
       lastFreeDraw: effectiveUser.last_free_draw,
       freeDrawTickets,
       bonusFreeDrawTickets,
+      ticketFragments: Number(effectiveUser.ticket_fragments ?? user.ticket_fragments ?? 0),
       freeDrawMaxStack,
       representativeCardChannelId: user.representative_card_channel_id || null,
       representativeCardStar: user.representative_card_star ?? null,
@@ -419,7 +410,7 @@ export const deleteMyAccount = async (req: Request, res: Response) => {
 };
 
 /**
- * 닉네임으로 유저 검색 (거래 상대 선택용)
+ * 닉네임으로 유저 검색
  */
 export const searchUsers = async (req: Request, res: Response) => {
   const keyword = String(req.query.keyword || '').trim();
@@ -443,7 +434,7 @@ export const searchUsers = async (req: Request, res: Response) => {
 };
 
 /**
- * 특정 유저의 보유 카드 컬렉션(channel_id별 묶음) 조회 — 거래 시 상대 보유 카드 선택용
+ * 특정 유저의 보유 카드 컬렉션(channel_id별 묶음) 조회
  */
 export const getUserCollection = async (req: Request, res: Response) => {
   const { user_id } = req.params;
@@ -451,13 +442,9 @@ export const getUserCollection = async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'BadRequest', message: '유저 ID가 필요합니다.' });
   }
   try {
-    const [cards, reservations] = await Promise.all([
-      userCardRepository.findByUserId(user_id),
-      getUserReservations(user_id)
-    ]);
+    const cards = await userCardRepository.findByUserId(user_id);
     const requesterId = (req as any).user?.id;
     const visibleCards = requesterId === user_id ? cards : cards.filter((card: any) => !card.is_hidden);
-    const pendingMarketIds = new Set(reservations.marketCardIds);
     // 같은 스트리머라도 별(0~5성)별로 분리해 묶음
     const map: { [key: string]: any } = {};
     for (const c of visibleCards) {
@@ -468,29 +455,12 @@ export const getUserCollection = async (req: Request, res: Response) => {
           channel_id: c.channel_id,
           star,
           count: 0,
-          locked_count: 0,
-          pending_market_count: 0,
-          locked_pending_market_count: 0,
-          streamer: c.streamer
+          available_count: 0,
+          streamer: publicStreamer(c.streamer)
         };
       }
       map[key].count += 1;
-      if (c.is_locked) map[key].locked_count += 1;
-      if (c.id != null && pendingMarketIds.has(Number(c.id))) {
-        map[key].pending_market_count += 1;
-        if (c.is_locked) map[key].locked_pending_market_count += 1;
-      }
-    }
-    for (const [key, group] of Object.entries(map) as [string, any][]) {
-      const tradeReserved = Math.max(0, Number(reservations.tradeCardsByStar[key] || 0));
-      const unavailable = group.locked_count
-        + group.pending_market_count
-        - group.locked_pending_market_count
-        + tradeReserved;
-      group.available_count = Math.max(0, Math.min(group.count, group.count - unavailable));
-      delete group.locked_count;
-      delete group.pending_market_count;
-      delete group.locked_pending_market_count;
+      if (!c.is_locked) map[key].available_count += 1;
     }
     // 채널명 → 별 오름차순 정렬
     const list = Object.values(map).sort((a: any, b: any) => {
@@ -545,7 +515,7 @@ export const blockUser = async (req: Request, res: Response) => {
     }
     await userRepository.blockUser(userId, target.id);
     return res.status(200).json({
-      message: `${target.username}님을 차단했습니다. 해당 사용자는 회원님에게 교환 제안과 친구 신청을 보낼 수 없습니다.`,
+      message: `${target.username}님을 차단했습니다. 해당 사용자는 회원님에게 친구 신청을 보낼 수 없습니다.`,
       blocked: { id: target.id, username: target.username }
     });
   } catch (err: any) {
@@ -603,28 +573,23 @@ export const getUserProfile = async (req: Request, res: Response) => {
     const allCards = await userCardRepository.findByUserId(user_id);
     const cards = allCards.filter((card: any) => !card.is_hidden);
 
-    // 채널+별 등급별 묶음 + 총 자산 계산
+    // 채널과 별 등급별로 수집 현황을 묶는다.
     const map: { [key: string]: any } = {};
-    let cardAsset = 0;
     for (const c of cards) {
       const star = c.star || 0;
       const key = `${c.channel_id}#${star}`;
-      const baseValue = c.streamer?.base_value || 0;
-      cardAsset += Math.round(baseValue * starValueMultiplier(star));
       if (!map[key]) {
         map[key] = {
           channel_id: c.channel_id,
           star,
           count: 0,
-          streamer: c.streamer
+          streamer: publicStreamer(c.streamer)
         };
       }
       map[key].count += 1;
     }
-    const collection = Object.values(map).sort(
-      (a: any, b: any) =>
-        (b.streamer?.base_value || 0) * starValueMultiplier(b.star)
-        - (a.streamer?.base_value || 0) * starValueMultiplier(a.star)
+    const collection = Object.values(map).sort((a: any, b: any) =>
+      b.star - a.star || a.channel_id.localeCompare(b.channel_id)
     );
 
     // 대표 카드: 채널+별을 함께 식별. 레거시 데이터는 지정 채널 중 가장 높은 별을 사용.
@@ -641,7 +606,7 @@ export const getUserProfile = async (req: Request, res: Response) => {
     candidates.sort((a, b) => {
       const sa = a.star || 0, sb = b.star || 0;
       if (sb !== sa) return sb - sa;
-      return (b.streamer?.base_value || 0) - (a.streamer?.base_value || 0);
+      return a.channel_id.localeCompare(b.channel_id);
     });
     if (candidates.length) {
       const c = candidates[0];
@@ -649,7 +614,7 @@ export const getUserProfile = async (req: Request, res: Response) => {
         channel_id: c.channel_id,
         star: c.star || 0,
         serial_number: c.streamer?.serial_number ?? null,
-        streamer: c.streamer,
+        streamer: publicStreamer(c.streamer),
         border: c.border || null,
         name_effect: c.name_effect || null
       };
@@ -667,7 +632,6 @@ export const getUserProfile = async (req: Request, res: Response) => {
       point: user.point,
       card_count: cards.length,
       unique_count: collection.length,
-      total_asset: user.point + cardAsset,
       representative_card: repCard,
       collection
     };
@@ -701,784 +665,6 @@ export const getUserProfile = async (req: Request, res: Response) => {
   }
 };
 
-// 랭킹은 모든 유저×보유카드를 매번 집계·정렬하는 무거운 쿼리이고, 동시 접속도 많습니다.
-// 프론트는 주로 SSE(ranking 이벤트)로 갱신하고 폴링은 긴 fallback만 돌리지만, 시세는 2분 주기로
-// 갱신되므로 실시간일 필요가 없습니다. 동일 파라미터 응답을 짧게 캐싱해 집계 RPC 반복 실행을 막습니다.
-const RANKINGS_CACHE_TTL = Math.max(60_000, Number(process.env.RANKINGS_CACHE_TTL_MS || 120_000));
-const USER_RANKING_SNAPSHOT_TTL = Math.max(60_000, Number(process.env.USER_RANKING_SNAPSHOT_TTL_MS || 15 * 60_000));
-const USER_RANKING_SNAPSHOT_MIN_REFRESH_INTERVAL = Math.max(
-  60_000,
-  Number(process.env.USER_RANKING_SNAPSHOT_MIN_REFRESH_INTERVAL_MS || 10 * 60_000)
-);
-const USER_RANKING_SNAPSHOT_REFRESH_IN_API = process.env.USER_RANKING_SNAPSHOT_REFRESH_IN_API === 'true';
-const USER_RANKING_ALLOW_LIVE_FALLBACK = process.env.USER_RANKING_ALLOW_LIVE_FALLBACK === 'true';
-const USER_RANKING_SNAPSHOT_SCHEDULER_ENABLED = process.env.USER_RANKING_SNAPSHOT_SCHEDULER_ENABLED === 'true';
-const USER_RANKING_SNAPSHOT_SCHEDULER_INTERVAL_MS = Math.max(
-  60_000,
-  Number(process.env.USER_RANKING_SNAPSHOT_SCHEDULER_INTERVAL_MS || 15 * 60_000)
-);
-const USER_RANKING_SNAPSHOT_STATEMENT_TIMEOUT_MS = Math.max(
-  5_000,
-  Number(process.env.USER_RANKING_SNAPSHOT_STATEMENT_TIMEOUT_MS || 45_000)
-);
-const USER_RANKING_SNAPSHOT_LOCK_TTL_MS = Math.max(
-  60_000,
-  Number(process.env.USER_RANKING_SNAPSHOT_LOCK_TTL_MS || Math.max(300_000, USER_RANKING_SNAPSHOT_STATEMENT_TIMEOUT_MS * 8))
-);
-const USER_RANKING_SNAPSHOT_PRESENCE_CACHE_TTL_MS = Math.max(
-  1_000,
-  Number(process.env.USER_RANKING_SNAPSHOT_PRESENCE_CACHE_TTL_MS || 10_000)
-);
-const USER_RANKING_MUTATION_REFRESH_DEBOUNCE_MS = Math.max(
-  250,
-  Number(process.env.USER_RANKING_MUTATION_REFRESH_DEBOUNCE_MS || 1_500)
-);
-const USER_RANKING_MUTATION_REFRESH_MAX_DELAY_MS = Math.max(
-  USER_RANKING_MUTATION_REFRESH_DEBOUNCE_MS,
-  Number(process.env.USER_RANKING_MUTATION_REFRESH_MAX_DELAY_MS || 10_000)
-);
-const USER_RANKING_MUTATION_REFRESH_MIN_INTERVAL_MS = Math.max(
-  USER_RANKING_MUTATION_REFRESH_DEBOUNCE_MS,
-  Number(process.env.USER_RANKING_MUTATION_REFRESH_MIN_INTERVAL_MS || USER_RANKING_SNAPSHOT_MIN_REFRESH_INTERVAL)
-);
-const STREAMER_RANKING_CHANGE_HISTORY_ENABLED = process.env.STREAMER_RANKING_CHANGE_HISTORY_ENABLED === 'true';
-const rankingsCache = new Map<string, { data: any[]; expiresAt: number }>();
-const rankingsInFlight = new Map<string, Promise<any[]>>();
-const streamerRankingsCache = new Map<string, { data: any[]; expiresAt: number }>();
-const streamerRankingsInFlight = new Map<string, Promise<any[]>>();
-const streamerRankingSnapshots = new Map<'value' | 'change', { data: any[]; expiresAt: number }>();
-const streamerRankingSnapshotInFlight = new Map<'value' | 'change', Promise<any[]>>();
-let streamerRankingTitlesCache: { data: Record<string, any[]>; expiresAt: number } | null = null;
-const streamerDetailCache = new Map<string, { data: any; expiresAt: number; staleExpiresAt: number }>();
-const streamerDetailInFlight = new Map<string, Promise<any>>();
-let streamerDetailCacheRevision = 0;
-const STREAMER_DETAIL_CACHE_TTL = Math.max(15_000, Number(process.env.STREAMER_DETAIL_CACHE_TTL_MS || 30_000));
-const STREAMER_DETAIL_STALE_TTL = Math.max(
-  STREAMER_DETAIL_CACHE_TTL,
-  Number(process.env.STREAMER_DETAIL_STALE_TTL_MS || 5 * 60_000)
-);
-const STREAMER_RANKING_MAX_LIMIT = Math.max(1000, Number(process.env.STREAMER_RANKING_MAX_LIMIT || 10_000));
-const STREAMER_RANKING_TITLES_CACHE_TTL = Math.max(
-  60_000,
-  Number(process.env.STREAMER_RANKING_TITLES_CACHE_TTL_MS || 5 * 60_000)
-);
-let userRankingSnapshotExpiresAt = 0;
-let userRankingSnapshotLastBuiltAt = 0;
-let userRankingSnapshotInFlight: Promise<boolean> | null = null;
-let userRankingSnapshotSchedulerTimer: NodeJS.Timeout | null = null;
-let userRankingLiveFallbackSkipWarnedAt = 0;
-let userRankingSnapshotPresenceCache: { rankingPresent: boolean; cardFilterPresent: boolean; expiresAt: number } | null = null;
-let userRankingMutationRefreshTimer: NodeJS.Timeout | null = null;
-let userRankingMutationRefreshFirstQueuedAt = 0;
-let userRankingMutationRefreshLastStartedAt = 0;
-const userRankingMutationRefreshReasons = new Set<string>();
-
-/**
- * 최근 체결가를 포함하는 스트리머 상세 캐시를 거래 직후 무효화합니다.
- * revision은 이미 실행 중인 오래된 조회가 완료된 뒤 캐시를 다시 덮어쓰는 경쟁도 막습니다.
- */
-export const clearStreamerDetailCache = (channelId?: string) => {
-  streamerDetailCacheRevision++;
-  if (!channelId) {
-    streamerDetailCache.clear();
-    streamerDetailInFlight.clear();
-    return;
-  }
-
-  const prefix = `${channelId}|`;
-  for (const key of streamerDetailCache.keys()) {
-    if (key.startsWith(prefix)) streamerDetailCache.delete(key);
-  }
-  for (const key of streamerDetailInFlight.keys()) {
-    if (key.startsWith(prefix)) streamerDetailInFlight.delete(key);
-  }
-};
-
-const mysqlDateValueSql = (column: string) => `
-  CASE
-    WHEN ${column} LIKE '%T%Z' THEN STR_TO_DATE(SUBSTRING_INDEX(REPLACE(${column}, 'T', ' '), '.', 1), '%Y-%m-%d %H:%i:%s')
-    ELSE ${column}
-  END
-`;
-
-export const clearUserRankingCaches = () => {
-  rankingsCache.clear();
-  rankingsInFlight.clear();
-  rankingPoolCache.clear();
-  userRankingSnapshotPresenceCache = null;
-  if (userRankingSnapshotLastBuiltAt > 0) {
-    userRankingSnapshotExpiresAt = Math.max(
-      userRankingSnapshotExpiresAt,
-      userRankingSnapshotLastBuiltAt + USER_RANKING_SNAPSHOT_MIN_REFRESH_INTERVAL
-    );
-  } else {
-    userRankingSnapshotExpiresAt = 0;
-  }
-};
-
-export const clearRankingCaches = () => {
-  clearUserRankingCaches();
-  clearStreamerRankingCaches();
-};
-
-export const scheduleUserRankingRefresh = (reason = 'ranking_mutation') => {
-  userRankingMutationRefreshReasons.add(reason);
-  const now = Date.now();
-  if (!userRankingMutationRefreshFirstQueuedAt) {
-    userRankingMutationRefreshFirstQueuedAt = now;
-  }
-  const elapsed = now - userRankingMutationRefreshFirstQueuedAt;
-  const debounceDelay = elapsed >= USER_RANKING_MUTATION_REFRESH_MAX_DELAY_MS
-    ? 0
-    : USER_RANKING_MUTATION_REFRESH_DEBOUNCE_MS;
-  const throttleDelay = Math.max(0, userRankingMutationRefreshLastStartedAt + USER_RANKING_MUTATION_REFRESH_MIN_INTERVAL_MS - now);
-  const delay = Math.max(debounceDelay, throttleDelay);
-
-  if (userRankingMutationRefreshTimer) {
-    clearTimeout(userRankingMutationRefreshTimer);
-  }
-
-  userRankingMutationRefreshTimer = setTimeout(async () => {
-    userRankingMutationRefreshTimer = null;
-    userRankingMutationRefreshFirstQueuedAt = 0;
-    const reasons = Array.from(userRankingMutationRefreshReasons);
-    userRankingMutationRefreshReasons.clear();
-    const eventReason = reasons.length ? reasons.join(',') : reason;
-    try {
-      userRankingMutationRefreshLastStartedAt = Date.now();
-      const refreshed = await refreshUserRankingSnapshot({
-        force: true,
-        minimumRefreshIntervalMs: USER_RANKING_MUTATION_REFRESH_MIN_INTERVAL_MS
-      });
-      clearUserRankingCaches();
-      publishRealtimeEvent('ranking', {
-        reason: eventReason,
-        scope: 'users',
-        affects: ['user_rankings', 'user_assets', 'user_cards', 'user_live'],
-        refreshed
-      });
-    } catch (err: any) {
-      console.warn('[RankingSnapshot] 카드 변경 후 유저 랭킹 갱신 실패:', err?.message || err);
-      publishRealtimeEvent('ranking', {
-        reason: eventReason,
-        scope: 'users',
-        affects: ['user_rankings', 'user_assets', 'user_cards', 'user_live'],
-        refreshed: false
-      });
-    }
-  }, delay);
-  userRankingMutationRefreshTimer.unref?.();
-};
-
-export const clearStreamerRankingCaches = () => {
-  streamerRankingsCache.clear();
-  streamerRankingsInFlight.clear();
-  streamerRankingSnapshots.clear();
-  streamerRankingSnapshotInFlight.clear();
-  streamerRankingTitlesCache = null;
-  clearStreamerDetailCache();
-  clearDrawPoolCache();
-};
-
-// 무키워드(전체) 랭킹 풀 캐시. 기본 랭킹 로드와 검색 시 유사도 보강용 풀이 공유합니다.
-// (검색은 키워드별 결과 + 동일한 전체 풀이 필요하므로, 풀을 캐싱하면 무거운 집계가 반복되지 않음)
-const rankingPoolCache = new Map<string, { data: any[]; expiresAt: number }>();
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const waitForUserRankingSnapshot = async (attempts = 8, delayMs = 250): Promise<boolean> => {
-  if (getDbMode() !== 'MYSQL') return false;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if (await hasUserRankingSnapshot()) return true;
-    await sleep(delayMs);
-  }
-  return false;
-};
-
-const hasUserRankingSnapshot = async (requireCardFilter = true): Promise<boolean> => {
-  if (getDbMode() !== 'MYSQL') return false;
-  const now = Date.now();
-  if (userRankingSnapshotPresenceCache && userRankingSnapshotPresenceCache.expiresAt > now) {
-    return userRankingSnapshotPresenceCache.rankingPresent
-      && (!requireCardFilter || userRankingSnapshotPresenceCache.cardFilterPresent);
-  }
-  const row = await getMysqlDb().get<{ ranking_present: number | null; card_filter_present: number | null }>(`
-    SELECT
-      (SELECT 1 FROM user_asset_rankings LIMIT 1) AS ranking_present,
-      (SELECT 1 FROM user_asset_ranking_cards LIMIT 1) AS card_filter_present
-  `);
-  userRankingSnapshotPresenceCache = {
-    rankingPresent: !!row?.ranking_present,
-    cardFilterPresent: !!row?.card_filter_present,
-    expiresAt: now + USER_RANKING_SNAPSHOT_PRESENCE_CACHE_TTL_MS
-  };
-  return userRankingSnapshotPresenceCache.rankingPresent
-    && (!requireCardFilter || userRankingSnapshotPresenceCache.cardFilterPresent);
-};
-
-export const refreshUserRankingSnapshot = async (options: {
-  force?: boolean;
-  requireCardFilter?: boolean;
-  minimumRefreshIntervalMs?: number;
-} = {}): Promise<boolean> => {
-  const mode = getDbMode();
-  if (mode === 'SUPABASE') return false;
-  const force = options.force === true;
-  const requireCardFilter = options.requireCardFilter !== false;
-  if (!force && mode === 'MYSQL' && !USER_RANKING_SNAPSHOT_REFRESH_IN_API) {
-    return hasUserRankingSnapshot(requireCardFilter);
-  }
-  if (!force && userRankingSnapshotExpiresAt > Date.now()) return true;
-  if (userRankingSnapshotInFlight) {
-    if (!force && mode === 'MYSQL' && await hasUserRankingSnapshot()) return true;
-    return userRankingSnapshotInFlight;
-  }
-
-  const canServeStaleSnapshot = !force && mode === 'MYSQL' && await hasUserRankingSnapshot();
-
-  userRankingSnapshotInFlight = (async () => {
-    if (mode === 'MYSQL') {
-      const db = getMysqlDb();
-      const isPostgres = getSqlDialect() === 'postgres';
-      const releaseLock = await acquireSchedulerLock('snapshot:user-ranking', USER_RANKING_SNAPSHOT_LOCK_TTL_MS);
-      if (!releaseLock) return waitForUserRankingSnapshot();
-      try {
-        const minimumRefreshIntervalMs = Math.max(0, Number(options.minimumRefreshIntervalMs || 0));
-        if (isPostgres && minimumRefreshIntervalMs > 0) {
-          const latestSnapshotAt = await readLatestUserRankingSnapshotAt(db);
-          if (isUserRankingSnapshotFresh(latestSnapshotAt, minimumRefreshIntervalMs)) {
-            userRankingSnapshotLastBuiltAt = latestSnapshotAt as number;
-            userRankingSnapshotExpiresAt = Math.max(
-              userRankingSnapshotExpiresAt,
-              userRankingSnapshotLastBuiltAt + USER_RANKING_SNAPSHOT_TTL
-            );
-            return true;
-          }
-        }
-        if (isPostgres) {
-          await db.transaction(async (tx) => {
-            await tx.run(`SET LOCAL statement_timeout = '${USER_RANKING_SNAPSHOT_STATEMENT_TIMEOUT_MS}ms'`);
-            await buildPostgresUserRankingSnapshotStaging(tx);
-            await syncPostgresUserRankingSnapshotTables(tx);
-          });
-        } else {
-          await db.run('DROP TABLE IF EXISTS user_asset_rankings_old');
-          await db.run('DROP TABLE IF EXISTS user_asset_ranking_cards_old');
-          await db.run('DROP TABLE IF EXISTS user_asset_rankings_next');
-          await db.run('DROP TABLE IF EXISTS user_asset_ranking_cards_next');
-          await db.run('CREATE TABLE user_asset_rankings_next LIKE user_asset_rankings');
-          await db.run('CREATE TABLE user_asset_ranking_cards_next LIKE user_asset_ranking_cards');
-          await db.run(`
-          INSERT INTO user_asset_rankings_next
-            (user_id, username, avatar_url, role, point, last_free_draw, banned_until, ban_reason, status_message, last_seen_at, created_at,
-             card_count, cards_value, total_asset, total_rank, cards_rank, snapshot_at)
-            WITH NormalizedUsers AS (
-              SELECT u.id, u.username, u.avatar_url, u.role, u.point,
-                     ${mysqlDateValueSql('u.last_free_draw')} AS last_free_draw,
-                     ${mysqlDateValueSql('u.banned_until')} AS banned_until,
-                     u.ban_reason, u.status_message,
-                     ${mysqlDateValueSql('u.last_seen_at')} AS last_seen_at,
-                     ${mysqlDateValueSql('u.created_at')} AS created_at
-                FROM users u
-            ),
-            CardValues AS (
-              SELECT uc.user_id,
-                     COUNT(uc.id) AS card_count,
-                     COALESCE(SUM(s.base_value * (1 + COALESCE(uc.star, 0) * 0.8)), 0) AS cards_value_raw
-                FROM user_cards uc
-                LEFT JOIN streamers s ON s.channel_id COLLATE utf8mb4_unicode_ci = uc.channel_id COLLATE utf8mb4_unicode_ci
-               WHERE COALESCE(uc.is_hidden, 0) = 0
-               GROUP BY uc.user_id
-            ),
-            UserCardValues AS (
-              SELECT u.id, u.username, u.avatar_url, u.role, u.point, u.last_free_draw, u.banned_until, u.ban_reason,
-                     u.status_message, u.last_seen_at, u.created_at,
-                     COALESCE(cv.card_count, 0) AS card_count,
-                     COALESCE(cv.cards_value_raw, 0) AS cards_value_raw
-                FROM NormalizedUsers u
-                LEFT JOIN CardValues cv ON cv.user_id COLLATE utf8mb4_unicode_ci = u.id COLLATE utf8mb4_unicode_ci
-               WHERE u.banned_until IS NULL OR u.banned_until <= UTC_TIMESTAMP()
-            ),
-            RankedUsers AS (
-              SELECT *,
-                     ROW_NUMBER() OVER (ORDER BY (point + cards_value_raw) DESC, id ASC) AS total_rank,
-                     ROW_NUMBER() OVER (ORDER BY cards_value_raw DESC, id ASC) AS cards_rank
-                FROM UserCardValues
-            )
-            SELECT id, username, avatar_url, role, point, last_free_draw, banned_until, ban_reason, status_message, last_seen_at, created_at,
-                   card_count, ROUND(cards_value_raw), point + ROUND(cards_value_raw), total_rank, cards_rank, UTC_TIMESTAMP()
-              FROM RankedUsers
-          `);
-          await db.run(`
-          INSERT INTO user_asset_ranking_cards_next (user_id, channel_id, star, card_count)
-          SELECT uc.user_id, uc.channel_id, COALESCE(uc.star, 0) AS star, COUNT(*) AS card_count
-            FROM user_cards uc
-            JOIN user_asset_rankings_next r
-              ON r.user_id = uc.user_id
-           WHERE COALESCE(uc.is_hidden, 0) = 0
-           GROUP BY uc.user_id, uc.channel_id, COALESCE(uc.star, 0)
-          `);
-          await db.run(
-            `RENAME TABLE
-             user_asset_rankings TO user_asset_rankings_old,
-             user_asset_rankings_next TO user_asset_rankings,
-             user_asset_ranking_cards TO user_asset_ranking_cards_old,
-             user_asset_ranking_cards_next TO user_asset_ranking_cards`
-          );
-          await db.run('DROP TABLE IF EXISTS user_asset_rankings_old');
-          await db.run('DROP TABLE IF EXISTS user_asset_ranking_cards_old');
-        }
-      } finally {
-        await releaseLock().catch(() => undefined);
-      }
-    } else {
-      const db = getSqliteDb();
-      db.transaction(() => {
-        db.prepare('DELETE FROM user_asset_rankings').run();
-        db.prepare('DELETE FROM user_asset_ranking_cards').run();
-        db.prepare(`
-          WITH CardValues AS (
-            SELECT uc.user_id,
-                   COUNT(uc.id) AS card_count,
-                   COALESCE(SUM(s.base_value * (1 + COALESCE(uc.star, 0) * 0.8)), 0) AS cards_value_raw
-              FROM user_cards uc
-              LEFT JOIN streamers s ON s.channel_id = uc.channel_id
-             WHERE COALESCE(uc.is_hidden, 0) = 0
-             GROUP BY uc.user_id
-          ),
-          UserCardValues AS (
-            SELECT u.id, u.username, u.avatar_url, u.role, u.point, u.last_free_draw, u.banned_until, u.ban_reason,
-                   u.status_message, u.last_seen_at, u.created_at,
-                   COALESCE(cv.card_count, 0) AS card_count,
-                   COALESCE(cv.cards_value_raw, 0) AS cards_value_raw
-              FROM users u
-              LEFT JOIN CardValues cv ON cv.user_id = u.id
-             WHERE u.banned_until IS NULL OR datetime(u.banned_until) <= datetime('now')
-          ),
-          RankedUsers AS (
-            SELECT *,
-                   ROW_NUMBER() OVER (ORDER BY (point + cards_value_raw) DESC, id ASC) AS total_rank,
-                   ROW_NUMBER() OVER (ORDER BY cards_value_raw DESC, id ASC) AS cards_rank
-              FROM UserCardValues
-          )
-          INSERT INTO user_asset_rankings
-            (user_id, username, avatar_url, role, point, last_free_draw, banned_until, ban_reason, status_message, last_seen_at, created_at,
-             card_count, cards_value, total_asset, total_rank, cards_rank, snapshot_at)
-          SELECT id, username, avatar_url, role, point, last_free_draw, banned_until, ban_reason, status_message, last_seen_at, created_at,
-                 card_count, ROUND(cards_value_raw), point + ROUND(cards_value_raw), total_rank, cards_rank, datetime('now')
-            FROM RankedUsers
-        `).run();
-        db.prepare(`
-          INSERT INTO user_asset_ranking_cards (user_id, channel_id, star, card_count)
-          SELECT uc.user_id, uc.channel_id, COALESCE(uc.star, 0) AS star, COUNT(*) AS card_count
-            FROM user_cards uc
-            JOIN user_asset_rankings r ON r.user_id = uc.user_id
-           WHERE COALESCE(uc.is_hidden, 0) = 0
-           GROUP BY uc.user_id, uc.channel_id, COALESCE(uc.star, 0)
-        `).run();
-      })();
-    }
-    userRankingSnapshotLastBuiltAt = Date.now();
-    userRankingSnapshotExpiresAt = userRankingSnapshotLastBuiltAt + USER_RANKING_SNAPSHOT_TTL;
-    userRankingSnapshotPresenceCache = {
-      rankingPresent: true,
-      cardFilterPresent: true,
-      expiresAt: Date.now() + USER_RANKING_SNAPSHOT_PRESENCE_CACHE_TTL_MS
-    };
-    return true;
-  })()
-    .catch((err) => {
-      console.warn('[RankingSnapshot] 유저 랭킹 스냅샷 갱신 실패:', err?.message || err);
-      return false;
-    })
-    .finally(() => {
-      userRankingSnapshotInFlight = null;
-    });
-
-  if (canServeStaleSnapshot) return true;
-  return userRankingSnapshotInFlight;
-};
-
-export const startUserRankingSnapshotScheduler = () => {
-  if (userRankingSnapshotSchedulerTimer) return;
-  if (!USER_RANKING_SNAPSHOT_SCHEDULER_ENABLED) {
-    console.log('[RankingSnapshot] 자동 스냅샷 갱신은 비활성화되어 있습니다. USER_RANKING_SNAPSHOT_SCHEDULER_ENABLED=true로 활성화할 수 있습니다.');
-    return;
-  }
-  const run = () => {
-    refreshUserRankingSnapshot({
-      force: true,
-      minimumRefreshIntervalMs: USER_RANKING_SNAPSHOT_MIN_REFRESH_INTERVAL
-    }).catch((err: any) => {
-      console.warn('[RankingSnapshot] 예약 갱신 실패:', err?.message || err);
-    });
-  };
-  const initialDelay = Math.max(5_000, Number(process.env.USER_RANKING_SNAPSHOT_INITIAL_DELAY_MS || 15_000));
-  setTimeout(run, initialDelay).unref?.();
-  userRankingSnapshotSchedulerTimer = setInterval(run, USER_RANKING_SNAPSHOT_SCHEDULER_INTERVAL_MS);
-  userRankingSnapshotSchedulerTimer.unref?.();
-};
-
-const readUserRankingsFromSnapshot = async (
-  limit: number,
-  keyword: string = '',
-  options: { mode?: 'total' | 'cards'; channelId?: string; star?: number | null } = {}
-): Promise<any[] | null> => {
-  const mode = options.mode === 'cards' ? 'cards' : 'total';
-  const channelId = (options.channelId || '').trim();
-  const star = options.star == null || Number.isNaN(Number(options.star)) ? null : Number(options.star);
-  const refreshed = await refreshUserRankingSnapshot({ requireCardFilter: !!channelId });
-  if (!refreshed) return null;
-  const rankColumn = mode === 'cards' ? 'cards_rank' : 'total_rank';
-  const isMysql = getDbMode() === 'MYSQL';
-  const isPostgres = isMysql && getSqlDialect() === 'postgres';
-  const usernameFilter = isPostgres
-    ? "? = '' OR r.username ILIKE ?"
-    : isMysql
-    ? '? = \'\' OR r.username COLLATE utf8mb4_unicode_ci LIKE ? COLLATE utf8mb4_unicode_ci'
-    : "? = '' OR r.username LIKE ?";
-  const cardFilterJoin = channelId
-    ? `JOIN (
-         SELECT DISTINCT user_id
-           FROM user_asset_ranking_cards
-          WHERE channel_id = ?
-            AND (? IS NULL OR star = ?)
-       ) rc ON rc.user_id = r.user_id`
-    : '';
-  const sql = `
-    SELECT r.*, r.${rankColumn} AS user_rank
-      FROM user_asset_rankings r
-      ${cardFilterJoin}
-     WHERE (${usernameFilter})
-     ORDER BY r.${rankColumn} ASC, r.user_id ASC
-     LIMIT ?
-  `;
-  const params = channelId
-    ? [channelId, star, star, keyword, `%${keyword}%`, limit]
-    : [keyword, `%${keyword}%`, limit];
-  const rows = isMysql
-    ? await getMysqlDb().all<any>(sql, ...params)
-    : getSqliteDb().prepare(sql).all(...params) as any[];
-  return rows.map((row: any) => ({
-    id: row.user_id,
-    username: row.username,
-    avatar_url: row.avatar_url,
-    role: row.role as 'USER' | 'ADMIN',
-    point: Number(row.point || 0),
-    last_free_draw: row.last_free_draw,
-    banned_until: row.banned_until,
-    ban_reason: row.ban_reason ?? null,
-    status_message: row.status_message ?? null,
-    last_seen_at: row.last_seen_at ?? null,
-    created_at: row.created_at,
-    card_count: Number(row.card_count || 0),
-    cards_value: Math.round(Number(row.cards_value || 0)),
-    total_asset: Number(row.total_asset || 0),
-    rank: Number(row.user_rank || 0)
-  }));
-};
-
-const loadUserRankings = async (
-  limit: number,
-  keyword: string = '',
-  options: { mode?: 'total' | 'cards'; channelId?: string; star?: number | null } = {}
-) => {
-  const snapshotRows = await readUserRankingsFromSnapshot(limit, keyword, options);
-  if (snapshotRows) return snapshotRows;
-
-  if (getSqlDialect() === 'postgres' && !USER_RANKING_ALLOW_LIVE_FALLBACK) {
-    const now = Date.now();
-    if (now - userRankingLiveFallbackSkipWarnedAt > 60_000) {
-      console.warn('[RankingSnapshot] 스냅샷이 없어 Postgres 실시간 유저 랭킹 집계를 건너뜁니다. USER_RANKING_ALLOW_LIVE_FALLBACK=true로 기존 fallback을 허용할 수 있습니다.');
-      userRankingLiveFallbackSkipWarnedAt = now;
-    }
-    return [];
-  }
-
-  return userRepository.findRankings(limit, keyword, options);
-};
-
-const loadRankingPool = async (
-  mode: 'total' | 'cards',
-  channelId: string,
-  star: number | null
-) => {
-  const key = `${mode}|${channelId}|${star ?? ''}`;
-  const now = Date.now();
-  const hit = rankingPoolCache.get(key);
-  if (hit && hit.expiresAt > now) return hit.data;
-  const inFlight = rankingsInFlight.get(`pool|${key}`);
-  if (inFlight) return inFlight;
-  const request = loadUserRankings(100, '', { mode, channelId, star })
-    .then((data) => {
-      const ttl = data.length > 0 ? RANKINGS_CACHE_TTL : Math.min(15_000, RANKINGS_CACHE_TTL);
-      rankingPoolCache.set(key, { data, expiresAt: Date.now() + ttl });
-      if (rankingPoolCache.size > 100) {
-        for (const [k, v] of rankingPoolCache) if (v.expiresAt <= Date.now()) rankingPoolCache.delete(k);
-      }
-      return data;
-    })
-    .finally(() => {
-      rankingsInFlight.delete(`pool|${key}`);
-    });
-  rankingsInFlight.set(`pool|${key}`, request);
-  return request;
-};
-
-const loadStreamerRankingSnapshot = async (mode: 'value' | 'change') => {
-  const now = Date.now();
-  const hit = streamerRankingSnapshots.get(mode);
-  if (hit && hit.expiresAt > now) return hit.data;
-  const inFlight = streamerRankingSnapshotInFlight.get(mode);
-  if (inFlight) return inFlight;
-
-  const request = (async () => {
-    const streamers = await streamerRepository.findRankingBase(undefined);
-    const value1hMap = mode === 'change' && STREAMER_RANKING_CHANGE_HISTORY_ENABLED
-      ? await streamerRepository.getValue1hAgoMap()
-      : {} as Record<string, number>;
-
-    const scoreChange = (streamer: any) => {
-      const current = Number(streamer.base_value || 0);
-      const previous = Number(value1hMap[streamer.channel_id] ?? streamer.prev_value ?? current);
-      return previous > 0 ? ((current - previous) / previous) * 100 : 0;
-    };
-
-    const ranked = streamers
-      .slice()
-      .sort((a: any, b: any) => {
-        if (mode === 'change') {
-          return scoreChange(b) - scoreChange(a) || Number(b.base_value || 0) - Number(a.base_value || 0);
-        }
-        return Number(b.base_value || 0) - Number(a.base_value || 0);
-      })
-      .map((streamer: any, index: number) => ({ streamer, rank: index + 1 }));
-
-    const channelIds = ranked.map((item) => item.streamer.channel_id);
-    const titlesByUser = await loadStreamerRankingTitles(channelIds);
-
-    const data = ranked.map(({ streamer, rank }) => ({
-      channel_id: streamer.channel_id,
-      name: streamer.name,
-      logo_url: streamer.logo_url,
-      custom_image_url: streamer.custom_image_url,
-      follower_count: streamer.follower_count,
-      base_value: streamer.base_value,
-      is_active: streamer.is_active,
-      rank,
-      titles: (titlesByUser[streamer.channel_id] || []).filter((title) => title.is_equipped),
-      prev_value: mode === 'value' ? (streamer.prev_value ?? streamer.base_value) : streamer.prev_value,
-      value_1h_ago: mode === 'change' ? (value1hMap[streamer.channel_id] ?? streamer.prev_value ?? streamer.base_value) : streamer.base_value
-    }));
-    streamerRankingSnapshots.set(mode, { data, expiresAt: Date.now() + RANKINGS_CACHE_TTL });
-    return data;
-  })().catch((err) => {
-    if (hit) {
-      hit.expiresAt = Date.now() + Math.min(60_000, RANKINGS_CACHE_TTL);
-      console.warn('[PlayController] 스트리머 랭킹 스냅샷 갱신 실패, stale 스냅샷을 사용합니다:', err?.message || err);
-      return hit.data;
-    }
-    throw err;
-  }).finally(() => {
-    streamerRankingSnapshotInFlight.delete(mode);
-  });
-
-  streamerRankingSnapshotInFlight.set(mode, request);
-  return request;
-};
-
-const loadStreamerRankingTitles = async (channelIds: string[]) => {
-  const now = Date.now();
-  if (streamerRankingTitlesCache && streamerRankingTitlesCache.expiresAt > now) {
-    return streamerRankingTitlesCache.data;
-  }
-  try {
-    const data = await titleRepository.findByUserIds(channelIds);
-    streamerRankingTitlesCache = { data, expiresAt: now + STREAMER_RANKING_TITLES_CACHE_TTL };
-    return data;
-  } catch (err: any) {
-    if (streamerRankingTitlesCache) {
-      streamerRankingTitlesCache.expiresAt = now + Math.min(60_000, STREAMER_RANKING_TITLES_CACHE_TTL);
-      console.warn('[PlayController] 스트리머 랭킹 칭호 조회 실패, stale 캐시를 사용합니다:', err?.message || err);
-      return streamerRankingTitlesCache.data;
-    }
-    console.warn('[PlayController] 스트리머 랭킹 칭호 조회 실패:', err?.message || err);
-    return {} as Record<string, any[]>;
-  }
-};
-
-/**
- * 2. 자산 랭킹 상위 유저 목록 조회
- */
-export const getUserRankings = async (req: Request, res: Response) => {
-  try {
-    const keyword = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-    const mode = req.query.mode === 'cards' ? 'cards' : 'total';
-    const channelId = typeof req.query.channel_id === 'string' ? req.query.channel_id.trim() : '';
-    const starRaw = typeof req.query.star === 'string' && req.query.star !== '' ? Number(req.query.star) : null;
-    const star = starRaw == null || Number.isNaN(starRaw) ? null : Math.max(0, Math.min(5, Math.floor(starRaw)));
-
-    const cacheKey = `${mode}|${channelId}|${star ?? ''}|${keyword}`;
-    const now = Date.now();
-    const cached = rankingsCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      res.set('Cache-Control', 'private, no-store');
-      return res.status(200).json(cached.data);
-    }
-    const inFlight = rankingsInFlight.get(cacheKey);
-    if (inFlight) {
-      const data = await inFlight;
-      res.set('Cache-Control', 'private, no-store');
-      return res.status(200).json(data);
-    }
-
-    const request = (async () => {
-    // 검색어가 있으면 초성/띄어쓰기 무시 유사도 검색까지 지원합니다.
-    // - 부분일치 결과: 리포지토리 keyword 필터로 순위 무관하게 정확히 포착(기존 동작 유지)
-    // - 초성/띄어쓰기 유사 매칭: 상위 랭킹 풀을 따로 받아 유사도로 보강(랭킹 노출 범위 내)
-    let rankings;
-    if (keyword) {
-      const [matched, topPool] = await Promise.all([
-        loadUserRankings(100, keyword, { mode, channelId, star }),
-        loadRankingPool(mode, channelId, star)
-      ]);
-      const byId = new Map<string, typeof matched[number]>();
-      for (const u of matched) byId.set(u.id, u);
-      for (const u of topPool) {
-        if (!byId.has(u.id) && fuzzyScore(u.username || '', keyword) !== null) byId.set(u.id, u);
-      }
-      rankings = Array.from(byId.values())
-        .map((u) => ({ u, score: fuzzyScore(u.username || '', keyword) ?? Number.MAX_SAFE_INTEGER }))
-        .sort((a, b) => a.score - b.score || (a.u.rank ?? 0) - (b.u.rank ?? 0))
-        .slice(0, 100)
-        .map((x) => x.u);
-    } else {
-      rankings = await loadRankingPool(mode, channelId, star);
-    }
-    if (rankings.length === 0) {
-      const emptyResult: any[] = [];
-      rankingsCache.set(cacheKey, { data: emptyResult, expiresAt: Date.now() + Math.min(15_000, RANKINGS_CACHE_TTL) });
-      return emptyResult;
-    }
-    const userIds = rankings.map((user) => user.id);
-    const [titlesByUser, linkedStreamers] = await Promise.all([
-      titleRepository.findByUserIds(userIds),
-      streamerRepository.findByIds(userIds)
-    ]);
-    const streamerByChannelId = new Map(linkedStreamers.map((streamer) => [streamer.channel_id, streamer]));
-    // 프론트엔드가 요구하는 구조로 매핑 (실제 보유 카드 수 및 포인트+카드가치 총자산 포함, 랭크 순위 추가)
-    const mapped = rankings.map((u) => {
-      const linkedStreamer = streamerByChannelId.get(u.id);
-      return {
-        id: u.id,
-        username: u.username,
-        avatar_url: u.avatar_url || `https://api.dicebear.com/10.x/fun-emoji/png?seed=${u.id}`,
-        point: u.point,
-        card_count: u.card_count,
-        cards_value: u.cards_value,
-        total_asset: u.total_asset,
-        rank: u.rank,
-        status_message: u.status_message || null,
-        last_seen_at: u.last_seen_at || null,
-        titles: (titlesByUser[u.id] || []).filter((title) => title.is_equipped),
-        is_streamer: !!linkedStreamer,
-        is_live: linkedStreamer?.is_active === true
-      };
-    });
-
-    rankingsCache.set(cacheKey, { data: mapped, expiresAt: Date.now() + RANKINGS_CACHE_TTL });
-    // 메모리 보호: 캐시가 커지면 만료된 항목을 정리합니다(검색어 키 누적 방지).
-    if (rankingsCache.size > 200) {
-      for (const [key, value] of rankingsCache) {
-        if (value.expiresAt <= Date.now()) rankingsCache.delete(key);
-      }
-    }
-    return mapped;
-    })().finally(() => {
-      rankingsInFlight.delete(cacheKey);
-    });
-    rankingsInFlight.set(cacheKey, request);
-    const mapped = await request.catch((err) => {
-      if (cached) {
-        console.warn('[PlayController] getUserRankings 갱신 실패, stale 캐시로 응답합니다:', err?.message || err);
-        res.set('X-Ranking-Cache', 'stale');
-        return cached.data;
-      }
-      throw err;
-    });
-    res.set('Cache-Control', 'private, no-store');
-    return res.status(200).json(mapped);
-  } catch (err: any) {
-    console.error('[PlayController] getUserRankings 에러:', err);
-    return res.status(500).json({ error: 'InternalServerError', message: '서버 내부 오류가 발생했습니다.', details: IS_PRODUCTION ? undefined : err.message });
-  }
-};
-
-export const getStreamerRankings = async (req: Request, res: Response) => {
-  try {
-    const mode = req.query.mode === 'change' ? 'change' : 'value';
-    const keyword = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-    const rawLimit = typeof req.query.limit === 'string' ? req.query.limit.trim().toLowerCase() : '';
-    const limit = rawLimit === 'all'
-      ? Number.MAX_SAFE_INTEGER
-      : Math.max(1, Math.min(STREAMER_RANKING_MAX_LIMIT, Math.floor(Number(req.query.limit || 100)) || 100));
-    const cacheKey = `${mode}|${keyword}|${limit}`;
-    const now = Date.now();
-    const cached = streamerRankingsCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      res.set('Cache-Control', 'private, no-store');
-      return res.status(200).json(cached.data);
-    }
-    const inFlight = streamerRankingsInFlight.get(cacheKey);
-    if (inFlight) {
-      const data = await inFlight;
-      res.set('Cache-Control', 'private, no-store');
-      return res.status(200).json(data);
-    }
-
-    const request = (async () => {
-      let ranked = await loadStreamerRankingSnapshot(mode);
-
-      if (keyword) {
-        ranked = ranked
-          .map((item) => ({ ...item, score: fuzzyScore(item.name || '', keyword) }))
-          .filter((item) => item.score !== null)
-          .sort((a, b) => (a.score ?? 0) - (b.score ?? 0) || a.rank - b.rank)
-          .map(({ score: _score, ...item }) => item);
-      }
-
-      const data = ranked.slice(0, limit);
-
-      streamerRankingsCache.set(cacheKey, { data, expiresAt: Date.now() + RANKINGS_CACHE_TTL });
-      if (streamerRankingsCache.size > 100) {
-        for (const [key, value] of streamerRankingsCache) {
-          if (value.expiresAt <= Date.now()) streamerRankingsCache.delete(key);
-        }
-      }
-      return data;
-    })().finally(() => {
-      streamerRankingsInFlight.delete(cacheKey);
-    });
-    streamerRankingsInFlight.set(cacheKey, request);
-    const data = await request.catch((err) => {
-      if (cached) {
-        console.warn('[PlayController] getStreamerRankings 갱신 실패, stale 캐시로 응답합니다:', err?.message || err);
-        res.set('X-Streamer-Ranking-Cache', 'stale');
-        return cached.data;
-      }
-      throw err;
-    });
-
-    res.set('Cache-Control', 'private, no-store');
-    return res.status(200).json(data);
-  } catch (err: any) {
-    console.error('[PlayController] getStreamerRankings 에러:', err);
-    return res.status(500).json({ error: 'InternalServerError', message: '스트리머 랭킹을 가져오는 중 오류가 발생했습니다.', details: IS_PRODUCTION ? undefined : err.message });
-  }
-};
-
-/**
- * 3. 현재 사용자가 보유한 포토카드 인벤토리 목록 반환
- */
 export const getUserCards = async (req: Request, res: Response) => {
   const userId = (req as any).user?.id;
   if (!userId) {
@@ -1486,7 +672,7 @@ export const getUserCards = async (req: Request, res: Response) => {
   }
 
   try {
-    const cards = await findUserCardsCoalesced(userId);
+    const cards = (await findUserCardsCoalesced(userId)).map(publicCard);
     res.set('Cache-Control', 'private, no-store');
     return res.status(200).json(req.query?.format === 'compact' ? compactUserCards(cards) : cards);
   } catch (err: any) {
@@ -1510,7 +696,7 @@ export const getUserCardGroups = async (req: Request, res: Response) => {
   }
 
   try {
-    const groups = await findUserCardGroupsCoalesced(userId);
+    const groups = (await findUserCardGroupsCoalesced(userId)).map(publicCard);
     res.set('Cache-Control', 'private, no-store');
     return res.status(200).json(groups);
   } catch (err: any) {
@@ -1536,7 +722,6 @@ export const updateMyStatusMessage = async (req: Request, res: Response) => {
   }
   try {
     await userRepository.updateStatusMessage(userId, message);
-    scheduleUserRankingRefresh('profile_status_message');
     if (message.trim()) {
       recordAchievementEvent({
         eventKey: `profile:status:${userId}:${Date.now()}`,
@@ -1564,7 +749,6 @@ export const updateMyCardVisibility = async (req: Request, res: Response) => {
     const ok = await userCardRepository.updateVisibility(userId, cardId, !!req.body?.hidden);
     if (!ok) return res.status(404).json({ error: 'NotFound', message: '보유 중인 카드를 찾을 수 없습니다.' });
     clearUserCardsInFlight(userId);
-    scheduleUserRankingRefresh('card_visibility');
     recordAchievementEvent({
       eventKey: `card:visibility:${userId}:${cardId}:${req.body?.hidden ? 'hide' : 'show'}:${Date.now()}`,
       userId,
@@ -1598,7 +782,6 @@ export const updateMyCardGroupVisibility = async (req: Request, res: Response) =
     const updated = await userCardRepository.updateVisibilityByGroup(userId, channelId, star, hidden);
     if (updated <= 0) return res.status(404).json({ error: 'NotFound', message: '보유 중인 카드를 찾을 수 없습니다.' });
     clearUserCardsInFlight(userId);
-    scheduleUserRankingRefresh('card_visibility_group');
     recordAchievementEvent({
       eventKey: `card:visibility-group:${userId}:${channelId}:${star}:${hidden ? 'hide' : 'show'}:${Date.now()}`,
       userId,
@@ -1653,12 +836,6 @@ export const updateMyCardLock = async (req: Request, res: Response) => {
   if (!Number.isFinite(cardId)) return res.status(400).json({ error: 'BadRequest', message: '카드 ID가 올바르지 않습니다.' });
   try {
     const locked = !!req.body?.locked;
-    if (locked) {
-      const pendingMarketIds = new Set(await marketRepository.findPendingCardIdsByUser(userId));
-      if (pendingMarketIds.has(cardId)) {
-        return res.status(400).json({ error: 'CardUnavailable', message: '오픈마켓에 등록된 카드는 판매 취소 후 잠글 수 있습니다.' });
-      }
-    }
     clearUserCardsInFlight(userId);
     const ok = await userCardRepository.setLocked(userId, cardId, locked);
     if (!ok) return res.status(404).json({ error: 'NotFound', message: '보유 중인 카드를 찾을 수 없습니다.' });
@@ -1690,23 +867,11 @@ export const drawCard = async (req: Request, res: Response) => {
 
   try {
     return await withUserDrawLock(userId, async () => {
-    const { drawCost, intervalHours, freeDrawMaxStack, segmentStartIso } = await getDrawSettings();
-    // A. 가챠 대상 스트리머 목록 추출 (재화 소모 전에 먼저 검증)
-    const streamers = await loadDrawPool();
-    if (streamers.length === 0) {
-      return res.status(400).json({ error: 'BadRequest', message: '소환할 스트리머 정보가 없습니다. DB를 점검해 주세요.' });
-    }
-
-    const nowIso = new Date().toISOString();
-
-    const targetExpectedStr = await systemConfigRepository.get('draw_target_value', '2500');
-    const targetExpected = Math.max(100, parseInt(targetExpectedStr, 10) || 2500);
-    const { weights } = computeValueDrawWeights(streamers.map(s => s.base_value || 100), targetExpected);
-    const totalWeight = weights.reduce((sum, w) => sum + w, 0);
-    const luckyStreamer = pickWeightedStreamer(streamers, weights, totalWeight);
-
-    // D. 무료권/포인트 차감 + 시리얼 채번 + 카드 생성을 단일 트랜잭션/RPC로 처리
-    const draw = await userCardRepository.drawAtomic(userId, luckyStreamer.channel_id, drawCost, nowIso, segmentStartIso, freeDrawMaxStack, intervalHours);
+    const settings = await getDrawSettings();
+    const { drawCost } = settings;
+    const outcome = await drawFromPool(userId, await loadDrawPool(), settings);
+    if (!outcome) return res.status(400).json({ error: 'EmptyPool', message: '소환할 스트리머가 없습니다.' });
+    const { draw, streamer: luckyStreamer } = outcome;
     if (!draw.ok) {
       if (draw.reason === 'USER_NOT_FOUND') {
         return res.status(404).json({ error: 'NotFound', message: '사용자를 찾을 수 없습니다.' });
@@ -1717,7 +882,6 @@ export const drawCard = async (req: Request, res: Response) => {
       return res.status(500).json({ error: 'InternalServerError', message: '카드 뽑기 처리에 실패했습니다.' });
     }
     clearUserCardsInFlight(userId);
-    scheduleUserRankingRefresh('card_draw');
     recordAchievementEvent({
       eventKey: `card:draw:${userId}:${draw.card?.id || luckyStreamer.channel_id}`,
       userId,
@@ -1764,7 +928,8 @@ export const drawCards = async (req: Request, res: Response) => {
 
   try {
     return await withUserDrawLock(userId, async () => {
-      const { drawCost, intervalHours, freeDrawMaxStack } = await getDrawSettings();
+      const settings = await getDrawSettings();
+      const { drawCost, intervalHours, freeDrawMaxStack } = settings;
       const streamers = await loadDrawPool();
       if (streamers.length === 0) {
         return res.status(400).json({ error: 'BadRequest', message: '소환할 스트리머 정보가 없습니다. DB를 점검해 주세요.' });
@@ -1778,7 +943,7 @@ export const drawCards = async (req: Request, res: Response) => {
       }
 
       const availableTickets = Number(user.free_draw_tickets || 0) + Number(user.bonus_free_draw_tickets || 0);
-      const paidDraws = Math.max(0, count - availableTickets);
+      const paidDraws = latestSegmentStartIso === null ? 0 : Math.max(0, count - availableTickets);
       const requiredPoint = paidDraws * drawCost;
       if (Number(user.point || 0) < requiredPoint) {
         return res.status(400).json({
@@ -1787,10 +952,6 @@ export const drawCards = async (req: Request, res: Response) => {
         });
       }
 
-      const targetExpectedStr = await systemConfigRepository.get('draw_target_value', '2500');
-      const targetExpected = Math.max(100, parseInt(targetExpectedStr, 10) || 2500);
-      const { weights } = computeValueDrawWeights(streamers.map(s => s.base_value || 100), targetExpected);
-      const totalWeight = weights.reduce((sum, w) => sum + w, 0);
       const cards: any[] = [];
       let pointsLeft = Number(user.point || 0);
       let freeTicketsLeft = Number(user.free_draw_tickets || 0);
@@ -1799,11 +960,15 @@ export const drawCards = async (req: Request, res: Response) => {
       let paidCount = 0;
 
       for (let i = 0; i < count; i++) {
-        const luckyStreamer = pickWeightedStreamer(streamers, weights, totalWeight);
-        const { segmentStartIso: drawSegmentStartIso } = computeFreeDrawSegment(intervalHours);
-        const draw = await userCardRepository.drawAtomic(userId, luckyStreamer.channel_id, drawCost, new Date().toISOString(), drawSegmentStartIso, freeDrawMaxStack, intervalHours);
+        const outcome = await drawFromPool(userId, streamers, settings);
+        if (!outcome) {
+          if (cards.length) break;
+          return res.status(400).json({ error: 'EmptyPool', message: '소환할 스트리머가 없습니다.' });
+        }
+        const { draw, streamer: luckyStreamer } = outcome;
         if (!draw.ok) {
-          throw new Error(draw.reason || 'DRAW_FAILED');
+          if (cards.length) break;
+          return res.status(409).json({ error: draw.reason, message: '소환 재화가 변경되었습니다. 보유 현황을 확인해 주세요.' });
         }
         if (draw.is_free) freeCount += 1;
         else paidCount += 1;
@@ -1817,7 +982,6 @@ export const drawCards = async (req: Request, res: Response) => {
         });
       }
       clearUserCardsInFlight(userId);
-      scheduleUserRankingRefresh('card_draw_many');
       recordAchievementEvent({
         eventKey: `card:draw-many:${userId}:${Date.now()}:${cards.length}`,
         userId,
@@ -1831,7 +995,7 @@ export const drawCards = async (req: Request, res: Response) => {
 
       return res.status(200).json({
         message: `10연차 소환으로 카드 ${cards.length}장을 획득했습니다!`,
-        count,
+        count: cards.length,
         free_count: freeCount,
         paid_count: paidCount,
         points_spent: paidCount * drawCost,
@@ -1894,7 +1058,7 @@ export const searchChzzkStreamer = async (req: Request, res: Response) => {
  * 6. 사용자가 수동으로 새로운 스트리머를 카드로 등록
  *
  * 보안: 클라이언트가 보낸 팔로워 수/이름/이미지를 신뢰하지 않고, 서버에서 치지직 API로
- * 직접 재조회한 권위 있는 값으로 검증 및 시세를 산정합니다.
+ * 직접 조회한 치지직 프로필로 등록 자격을 확인합니다.
  */
 export const registerStreamer = async (req: Request, res: Response) => {
   const channelId = String(req.body?.channelId || '').trim();
@@ -1958,8 +1122,6 @@ export const registerStreamer = async (req: Request, res: Response) => {
       });
     }
 
-    // 기본 시세 계산 (기본 가치는 팔로워 수와 1:1 매칭하되 하한 100, 상한 500,000 적용)
-    const baseValue = Math.min(500000, Math.max(verifiedFollowerCount, 100));
     // 스트리머용 시리얼 넘버 할당 (1 ~ 9999 중 비어있는 가장 작은 번호 자동 매칭)
     const allocatedStreamerSns = await streamerRepository.findAllocatedStreamerSerialNumbers();
     const allocatedSet = new Set(allocatedStreamerSns);
@@ -1978,8 +1140,6 @@ export const registerStreamer = async (req: Request, res: Response) => {
       custom_image_url: null,
       is_image_banned: false,
       follower_count: verifiedFollowerCount,
-      activity_score: 50, // 기본 활동점수
-      base_value: baseValue,
       is_active: profile.openLive,
       last_broadcast_at: profile.openLive ? new Date().toISOString() : (profile.lastLiveAt || null),
       serial_number: serialNumber,
@@ -1987,7 +1147,6 @@ export const registerStreamer = async (req: Request, res: Response) => {
     };
     await streamerRepository.save(newStreamer);
     clearDrawPoolCache();
-    streamerRankingsCache.clear();
     const achievementActorId = actorId || newStreamer.registered_by;
     if (achievementActorId) {
       recordAchievementEvent({
@@ -2003,7 +1162,7 @@ export const registerStreamer = async (req: Request, res: Response) => {
 
     return res.status(200).json({
       message: `${verifiedName} 스트리머가 신규 카드 리스트로 성공적으로 등록되었습니다.`,
-      streamer: newStreamer
+      streamer: publicStreamer(newStreamer)
     });
   } catch (err: any) {
     console.error('[PlayController] registerStreamer 에러:', err);
@@ -2023,7 +1182,7 @@ export const registerStreamer = async (req: Request, res: Response) => {
 /**
  * 7. 카드 판매 및 일괄 판매 처리 API
  * POST /api/cards/sell
- * Body: { items: Array<{ channelId: string, star: number, count: number }> }
+ * Body: { request_id: string, items: Array<{ channelId: string, star: number, count: number }> }
  */
 export const sellCards = async (req: Request, res: Response) => {
   const userId = (req as any).user?.id;
@@ -2031,7 +1190,10 @@ export const sellCards = async (req: Request, res: Response) => {
     return res.status(401).json({ error: 'Unauthorized', message: '로그인이 필요합니다.' });
   }
 
-  const { items } = req.body;
+  const { items, request_id: requestId } = req.body || {};
+  if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(requestId)) {
+    return res.status(400).json({ error: 'InvalidRequestId', message: '판매 요청 ID가 필요합니다.' });
+  }
   if (!items || !Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'BadRequest', message: '판매할 카드 목록(items)이 필요합니다.' });
   }
@@ -2055,80 +1217,31 @@ export const sellCards = async (req: Request, res: Response) => {
       requestedByKey.set(key, { channelId, star, count: nextCount });
     }
 
-    // 상세 카드/코스메틱 payload 전체 대신 DB 요약 결과로 보유량을 검증한다.
-    const [user, inventoryGroups, reservations] = await Promise.all([
-      userRepository.findById(userId),
-      userCardRepository.findInventoryGroupsByUserId(userId),
-      getUserReservations(userId)
-    ]);
-    if (!user) {
-      return res.status(404).json({ error: 'NotFound', message: '사용자를 찾을 수 없습니다.' });
-    }
-    const groupsByKey = new Map(inventoryGroups.map((group) => [
-      `${group.channel_id}#${group.star || 0}`,
-      group
-    ]));
-
-    const sellActions: { channelId: string, star: number, count: number, baseValue: number }[] = [];
-
-    // C. 판매 항목 수량 및 시세 검증
-    for (const { channelId, star, count } of requestedByKey.values()) {
-      const key = `${channelId}#${star}`;
-      const group = groupsByKey.get(key);
-      const ownedCount = Number(group?.count || 0);
-      const plainCount = Number(group?.plain_count || 0);
-      const locked = Number(group?.plain_locked_count || 0);
-      const marketReserved = Math.max(0, Number(reservations.marketPlainCardsByStar[key] || 0));
-      const lockedMarketOverlap = Math.min(
-        locked,
-        marketReserved,
-        Math.max(0, Number(reservations.marketPlainLockedCardsByStar[key] || 0))
-      );
-      const tradeReserved = Math.max(0, Number(reservations.tradeCardsByStar[key] || 0));
-      const unavailable = locked + marketReserved - lockedMarketOverlap + tradeReserved;
-      const sellable = plainCount - unavailable;
-      if (sellable < count) {
-        return res.status(400).json({
-          error: 'InsufficientCards',
-          message: `${star}성 카드의 판매 가능 수량이 부족합니다. (보유 ${ownedCount}장, 코스메틱 미장착 ${plainCount}장, 잠금 ${locked}장, 마켓 ${marketReserved}장, 교환 ${tradeReserved}장, 판매 요청 ${count}장)`
-        });
-      }
-
-      // 시세 가치 조회
-      const streamer = group?.streamer;
-      if (!streamer) {
-        return res.status(404).json({ error: 'NotFound', message: `스트리머 정보를 찾을 수 없습니다. (채널 ID: ${channelId})` });
-      }
-
-      const baseValue = streamer.base_value || 0;
-      sellActions.push({ channelId, star, count, baseValue });
-    }
-
-    // D. 판매 처리: 카드 삭제와 포인트 가산을 단일 트랜잭션/RPC로 처리
+    const result = await userCardRepository.sellCardsAtomic(userId, requestId, [...requestedByKey.values()]);
     clearUserCardsInFlight(userId);
-    const actualGainedPoints = await userCardRepository.sellCardsAtomic(userId, sellActions);
-    const refreshed = await userRepository.findById(userId);
-    const nextPoint = refreshed ? refreshed.point : user.point + actualGainedPoints;
-    clearUserCardsInFlight(userId);
-    scheduleUserRankingRefresh('card_sell');
-    const soldCount = sellActions.reduce((sum, item) => sum + item.count, 0);
-    recordAchievementEvent({
-      eventKey: `card:sell:${userId}:${Date.now()}:${soldCount}`,
+    await recordAchievementEvent({
+      eventKey: `card:sell:${userId}:${requestId}`,
       userId,
       eventType: 'card.sold',
       sourceType: 'card_sell',
-      value: soldCount,
-      metadata: { quantity: soldCount, points_gained: actualGainedPoints },
-      stats: { 'card.sold.count': soldCount },
+      sourceId: requestId,
+      value: result.fragments_earned,
+      metadata: { quantity: result.fragments_earned, ...result },
+      stats: {
+        'card.sold.count': result.fragments_earned,
+        'card.sold.fragments': result.fragments_earned,
+        'card.sold.tickets': result.tickets_granted
+      },
       refreshSnapshots: true
-    }).catch(() => undefined);
-
-    return res.status(200).json({
-      message: `성공적으로 카드 판매가 완료되었습니다. 총 ${actualGainedPoints.toLocaleString()} 포인트를 획득하였습니다!`,
-      points_gained: actualGainedPoints,
-      new_points: nextPoint
     });
+    return res.status(200).json({ message: `카드 ${result.fragments_earned}장을 판매했습니다.`, ...result });
   } catch (err: any) {
+    if (err?.message === 'REQUEST_ID_CONFLICT') {
+      return res.status(409).json({ error: 'RequestIdConflict', message: '다른 판매에 사용한 요청 ID입니다.' });
+    }
+    if (err?.message === 'USER_NOT_FOUND') {
+      return res.status(404).json({ error: 'NotFound', message: '사용자를 찾을 수 없습니다.' });
+    }
     // 검증 통과 후에도 보유 현황이 변경(경합/오래된 화면)되어 RPC가 CARD_SHORTAGE를 던질 수 있습니다.
     // 이 경우 500 대신 명확한 409로 안내합니다.
     if (err?.message === 'CARD_SHORTAGE') {
@@ -2141,9 +1254,6 @@ export const sellCards = async (req: Request, res: Response) => {
     return res.status(500).json({ error: 'InternalServerError', message: '서버 내부 오류가 발생했습니다.', details: IS_PRODUCTION ? undefined : err.message });
   }
 };
-
-/** 별 등급에 따른 가치 배율 (0성=1배 ~ 5성=4배) */
-export const starValueMultiplier = (star: number): number => 1 + (star || 0) * 0.8;
 
 /**
  * 카드 한계돌파: 대상 카드 별 상승 + 같은 스트리머 카드 재료 소모
@@ -2188,63 +1298,17 @@ export const fuseCards = async (req: Request, res: Response) => {
   }
 
   try {
-    // 진행 중 거래에 예약된 카드는 합성 재료로 사용할 수 없도록 차단
-    const cards = await userCardRepository.findByUserId(userId);
-    const reservations = await getUserReservations(userId);
-    const pendingMarketIds = new Set(await marketRepository.findPendingCardIdsByUser(userId));
-    const pendingMarketByStar: Record<string, number> = {};
-    for (const card of cards) {
-      if (card.id == null) continue;
-      if (!pendingMarketIds.has(card.id)) continue;
-      const marketKey = `${card.channel_id}#${card.star || 0}`;
-      pendingMarketByStar[marketKey] = (pendingMarketByStar[marketKey] || 0) + 1;
-    }
-    const tradeReservedByStar: Record<string, number> = {};
-    for (const [reservationKey, reservedCount] of Object.entries(reservations.cardsByStar)) {
-      tradeReservedByStar[reservationKey] = Math.max(0, Number(reservedCount || 0) - (pendingMarketByStar[reservationKey] || 0));
-    }
-    const key = (st: number) => `${channel_id}#${st}`;
-    const available = (st: number) =>
-      cards.filter((c) =>
-        c.channel_id === channel_id
-        && (c.star || 0) === st
-        && c.id != null
-        && !c.is_locked
-        && !pendingMarketIds.has(c.id)
-      ).length
-      - (tradeReservedByStar[key(st)] || 0);
-    const targetAvailable = available(starNum);
-    if (targetAvailable < 1) {
-      return res.status(400).json({
-        error: 'FuseFailed',
-        reason: 'RESERVED_OR_SHORT',
-        message: `${starNum}성 대상 카드가 부족합니다. 잠금, 진행 중인 교환, 장터에 묶인 카드는 사용할 수 없습니다.`
-      });
-    }
-
-    for (const material of normalizedMaterials) {
-      const materialAvailable = Math.max(0, available(material.star) - (material.star === starNum ? 1 : 0));
-      if (materialAvailable < material.count) {
-        return res.status(400).json({
-          error: 'FuseFailed',
-          reason: 'RESERVED_OR_SHORT',
-          message: `${material.star}성 재료 카드가 부족합니다. 잠금, 진행 중인 교환, 장터에 묶인 카드는 사용할 수 없습니다.`
-        });
-      }
-    }
-
-    const result = await userCardRepository.fuse(userId, channel_id, starNum, normalizedMaterials, tradeReservedByStar);
+    const result = await userCardRepository.fuse(userId, channel_id, starNum, normalizedMaterials);
     if (!result.ok) {
       let msg = '한계돌파에 실패했습니다.';
       if (result.reason === 'MAX_STAR') msg = '이미 최고 등급(5성)입니다.';
       else if (result.reason === 'NO_TARGET') msg = `${starNum}성 카드를 보유하고 있지 않습니다.`;
-      else if (result.reason === 'NO_FODDER') msg = '한계돌파에 사용할 수 있는 재료 카드가 부족합니다. 잠금, 진행 중인 교환, 장터에 묶인 카드는 사용할 수 없습니다.';
+      else if (result.reason === 'NO_FODDER') msg = '한계돌파에 사용할 수 있는 재료 카드가 부족합니다. 잠근 카드는 사용할 수 없습니다.';
       else if (result.reason === 'INVALID_MATERIALS') msg = '한계돌파 재료 선택이 올바르지 않습니다.';
       else if (result.reason === 'EXCEEDS_MAX_STAR') msg = '선택한 재료를 모두 합치면 최고 등급(5성)을 초과합니다.';
       return res.status(400).json({ error: 'FuseFailed', reason: result.reason, message: msg });
     }
     clearUserCardsInFlight(userId);
-    scheduleUserRankingRefresh('card_fuse');
     recordAchievementEvent({
       eventKey: `card:fuse:${userId}:${channel_id}:${starNum}:${Date.now()}`,
       userId,
@@ -2265,220 +1329,14 @@ export const fuseCards = async (req: Request, res: Response) => {
   }
 };
 
-/**
- * 8. 특정 스트리머 상세 정보 + 시세 변화 그래프 데이터 조회 (공개)
- * GET /api/streamers/:channel_id?range=24h|7d
- */
-type StreamerValueHistoryPoint = { value: number; recorded_at: string };
-
-const MAX_STREAMER_DETAIL_HISTORY_POINTS = 1200;
-
-const downsampleValueHistory = (
-  points: StreamerValueHistoryPoint[],
-  maxPoints = MAX_STREAMER_DETAIL_HISTORY_POINTS
-): StreamerValueHistoryPoint[] => {
-  if (points.length <= maxPoints) return points;
-  if (maxPoints < 4) return [points[0], points[points.length - 1]];
-
-  const first = points[0];
-  const last = points[points.length - 1];
-  const bucketCount = Math.max(1, Math.floor((maxPoints - 2) / 2));
-  const bucketSize = (points.length - 2) / bucketCount;
-  const sampled: StreamerValueHistoryPoint[] = [first];
-
-  for (let i = 0; i < bucketCount; i += 1) {
-    const start = 1 + Math.floor(i * bucketSize);
-    const end = Math.min(points.length - 1, 1 + Math.floor((i + 1) * bucketSize));
-    if (start >= end) continue;
-
-    let minIndex = start;
-    let maxIndex = start;
-    for (let j = start + 1; j < end; j += 1) {
-      if (points[j].value < points[minIndex].value) minIndex = j;
-      if (points[j].value > points[maxIndex].value) maxIndex = j;
-    }
-
-    if (minIndex === maxIndex) {
-      sampled.push(points[minIndex]);
-    } else if (minIndex < maxIndex) {
-      sampled.push(points[minIndex], points[maxIndex]);
-    } else {
-      sampled.push(points[maxIndex], points[minIndex]);
-    }
-  }
-
-  sampled.push(last);
-  return sampled.filter((point, index, arr) => index === 0 || point.recorded_at !== arr[index - 1].recorded_at);
-};
-
 export const getStreamerDetail = async (req: Request, res: Response) => {
-  const { channel_id } = req.params;
-  const range = (req.query.range as string) || '7d';
-
-  if (!channel_id) {
-    return res.status(400).json({ error: 'BadRequest', message: '스트리머 채널 ID가 필요합니다.' });
-  }
-
   try {
-    const normalizedRange = range === '24h' ? '24h' : '7d';
-    const cacheKey = `${channel_id}|${normalizedRange}`;
-    const now = Date.now();
-    const cached = streamerDetailCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      res.set('Cache-Control', 'private, no-store');
-      return res.status(200).json(cached.data);
-    }
-    const inFlight = streamerDetailInFlight.get(cacheKey);
-    if (inFlight) {
-      const data = await inFlight;
-      if (!data) {
-        return res.status(404).json({ error: 'NotFound', message: '스트리머 정보를 찾을 수 없습니다.' });
-      }
-      res.set('Cache-Control', 'private, no-store');
-      return res.status(200).json(data);
-    }
-
-    if (cached && cached.staleExpiresAt > now) {
-      const requestRevision = streamerDetailCacheRevision;
-      const refresh = (async () => {
-        const streamer = await streamerRepository.findById(channel_id);
-        if (!streamer) return null;
-
-        const hours = normalizedRange === '24h' ? 24 : 24 * 7;
-        const rangeEndAt = new Date();
-        const rangeStartAt = new Date(rangeEndAt.getTime() - hours * 60 * 60 * 1000);
-        const sinceIso = rangeStartAt.toISOString();
-        const history = (await streamerRepository.getValueHistory(channel_id, sinceIso))
-          .slice()
-          .sort((a, b) => new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime());
-
-        const boundedHistory = history.slice();
-        const startValue = boundedHistory[0]?.value ?? streamer.base_value;
-        const endValue = streamer.base_value;
-        if (boundedHistory.length === 0 || new Date(boundedHistory[0].recorded_at).getTime() > rangeStartAt.getTime()) {
-          boundedHistory.unshift({ value: startValue, recorded_at: rangeStartAt.toISOString() });
-        }
-        if (boundedHistory.length === 1 || new Date(boundedHistory[boundedHistory.length - 1].recorded_at).getTime() < rangeEndAt.getTime()) {
-          boundedHistory.push({ value: endValue, recorded_at: rangeEndAt.toISOString() });
-        }
-
-        const value24hMap = await streamerRepository.getValue24hAgoMapForChannels([channel_id]);
-        const prevValue24h = value24hMap[channel_id] ?? streamer.prev_value ?? streamer.base_value;
-        const recentMarketPrice = await marketRepository.getRecentPrice(channel_id);
-
-        return {
-          streamer: {
-            ...streamer,
-            prev_value: prevValue24h,
-            recent_market_price: recentMarketPrice
-          },
-          history: downsampleValueHistory(boundedHistory),
-          range_start_at: rangeStartAt.toISOString(),
-          range_end_at: rangeEndAt.toISOString()
-        };
-      })().then((data) => {
-        if (data && requestRevision === streamerDetailCacheRevision) {
-          streamerDetailCache.set(cacheKey, {
-            data,
-            expiresAt: Date.now() + STREAMER_DETAIL_CACHE_TTL,
-            staleExpiresAt: Date.now() + STREAMER_DETAIL_STALE_TTL
-          });
-        }
-        return data;
-      }).catch((err: any) => {
-        console.warn('[PlayController] 스트리머 상세 백그라운드 갱신 실패:', err?.message || err);
-        return cached.data;
-      }).finally(() => {
-        if (streamerDetailInFlight.get(cacheKey) === refresh) {
-          streamerDetailInFlight.delete(cacheKey);
-        }
-      });
-      streamerDetailInFlight.set(cacheKey, refresh);
-      res.set('Cache-Control', 'private, no-store');
-      res.set('X-Streamer-Detail-Cache', 'stale');
-      return res.status(200).json(cached.data);
-    }
-
-    const requestRevision = streamerDetailCacheRevision;
-    const request = (async () => {
-      const streamer = await streamerRepository.findById(channel_id);
-      if (!streamer) {
-        return null;
-      }
-
-      const hours = normalizedRange === '24h' ? 24 : 24 * 7;
-      const rangeEndAt = new Date();
-      const rangeStartAt = new Date(rangeEndAt.getTime() - hours * 60 * 60 * 1000);
-      const sinceIso = rangeStartAt.toISOString();
-      const history = (await streamerRepository.getValueHistory(channel_id, sinceIso))
-        .slice()
-        .sort((a, b) => new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime());
-
-      // 차트가 "현재 - 선택 구간" 전체를 항상 표현하도록 양끝 기준점을 보강합니다.
-      // 실제 기록이 중간부터 있거나 마지막 기록이 현재보다 이전이어도 선이 중간에서 끊겨 보이지 않습니다.
-      const boundedHistory = history.slice();
-      const startValue = boundedHistory[0]?.value ?? streamer.base_value;
-      const endValue = streamer.base_value;
-      if (boundedHistory.length === 0 || new Date(boundedHistory[0].recorded_at).getTime() > rangeStartAt.getTime()) {
-        boundedHistory.unshift({ value: startValue, recorded_at: rangeStartAt.toISOString() });
-      }
-      if (boundedHistory.length === 1 || new Date(boundedHistory[boundedHistory.length - 1].recorded_at).getTime() < rangeEndAt.getTime()) {
-        boundedHistory.push({ value: endValue, recorded_at: rangeEndAt.toISOString() });
-      }
-
-      // 24h 등락률 계산용 24h 전 시세
-      const value24hMap = await streamerRepository.getValue24hAgoMapForChannels([channel_id]);
-      const prevValue24h = value24hMap[channel_id] ?? streamer.prev_value ?? streamer.base_value;
-
-      // 최근 마켓 거래 체결가 조회
-      const recentMarketPrice = await marketRepository.getRecentPrice(channel_id);
-
-      return {
-        streamer: {
-          ...streamer,
-          prev_value: prevValue24h,
-          recent_market_price: recentMarketPrice
-        },
-        history: downsampleValueHistory(boundedHistory),
-        range_start_at: rangeStartAt.toISOString(),
-        range_end_at: rangeEndAt.toISOString()
-      };
-    })().then((data) => {
-      if (data && requestRevision === streamerDetailCacheRevision) {
-        streamerDetailCache.set(cacheKey, {
-          data,
-          expiresAt: Date.now() + STREAMER_DETAIL_CACHE_TTL,
-          staleExpiresAt: Date.now() + STREAMER_DETAIL_STALE_TTL
-        });
-        if (streamerDetailCache.size > 300) {
-          for (const [key, value] of streamerDetailCache) {
-            if (value.staleExpiresAt <= Date.now()) streamerDetailCache.delete(key);
-          }
-        }
-      }
-      return data;
-    }).finally(() => {
-      if (streamerDetailInFlight.get(cacheKey) === request) {
-        streamerDetailInFlight.delete(cacheKey);
-      }
-    });
-    streamerDetailInFlight.set(cacheKey, request);
-    const data = await request.catch((err) => {
-      if (cached) {
-        console.warn('[PlayController] getStreamerDetail 갱신 실패, stale 캐시로 응답합니다:', err?.message || err);
-        res.set('X-Streamer-Detail-Cache', 'stale');
-        return cached.data;
-      }
-      throw err;
-    });
-    if (!data) {
-      return res.status(404).json({ error: 'NotFound', message: '스트리머 정보를 찾을 수 없습니다.' });
-    }
+    const streamer = await streamerRepository.findById(req.params.channel_id);
+    if (!streamer) return res.status(404).json({ error: 'NotFound', message: '스트리머 정보를 찾을 수 없습니다.' });
     res.set('Cache-Control', 'private, no-store');
-    return res.status(200).json(data);
+    return res.status(200).json({ streamer: publicStreamer(streamer) });
   } catch (err: any) {
-    console.error('[PlayController] getStreamerDetail 에러:', err);
-    return res.status(500).json({ error: 'InternalServerError', message: '스트리머 상세 조회에 실패했습니다.', details: IS_PRODUCTION ? undefined : err.message });
+    return res.status(500).json({ error: 'InternalServerError', message: '스트리머 상세 조회에 실패했습니다.' });
   }
 };
 

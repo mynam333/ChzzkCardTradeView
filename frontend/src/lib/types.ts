@@ -38,7 +38,7 @@ export interface CosmeticRef {
   [key: string]: unknown;
 }
 
-/** 스트리머 카드/시세 정보 */
+/** 스트리머 카드 정보 */
 export interface Streamer {
   channel_id: string;
   name: string;
@@ -48,8 +48,6 @@ export interface Streamer {
   is_image_banned?: boolean;
   follower_count: number;
   activity_score: number;
-  base_value: number;
-  prev_value?: number;
   is_active: boolean;
   broadcast_count?: number;
   broadcast_minutes?: number;
@@ -160,7 +158,7 @@ export interface PointAuditResponse {
   next_before_id: number | null;
 }
 
-export type AssetEventAssetType = 'card' | 'point' | 'cosmetic' | 'ticket' | 'title' | 'unknown';
+export type AssetEventAssetType = 'card' | 'point' | 'cosmetic' | 'fragment' | 'ticket' | 'title' | 'unknown';
 export type AssetEventAction =
   | 'add'
   | 'remove'
@@ -271,48 +269,6 @@ export interface AssetEventSuspectResponse {
   days: number;
 }
 
-export interface TradeOfferCard {
-  channel_id: string;
-  star?: number;
-  count: number;
-  streamer_name?: string | null;
-  streamer_logo_url?: string | null;
-  cosmetics?: {
-    border?: { id: number; name?: string | null } | null;
-    name_effect?: { id: number; name?: string | null } | null;
-  }[];
-}
-
-export interface TradeOffer {
-  cards: TradeOfferCard[];
-  point: number;
-  with_cosmetics?: boolean;
-}
-
-export type TradeStatus = 'PENDING' | 'CONFIRMED' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
-
-export interface AdminTrade {
-  id: number;
-  sender_id: string;
-  receiver_id: string;
-  sender_username?: string | null;
-  receiver_username?: string | null;
-  sender_offer: TradeOffer;
-  receiver_offer: TradeOffer;
-  status: TradeStatus;
-  created_at?: string | null;
-  updated_at?: string | null;
-  completed_at?: string | null;
-}
-
-export interface AdminTradeListResponse {
-  items: AdminTrade[];
-  total: number;
-  page: number;
-  limit: number;
-  total_pages: number;
-}
-
 /** 관리자 신고 목록 항목 (reporter_username/streamer_name 보강 포함) */
 export interface AdminReport {
   id: number;
@@ -405,6 +361,7 @@ export interface AchievementReward {
 }
 
 export interface UserAchievement {
+  repeat_key?: string;
   achievement_id: number;
   code: string | null;
   name: string;

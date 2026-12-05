@@ -1,28 +1,9 @@
+import type { CardSaleItem, CardSaleResult } from '../interfaces';
+import { fragmentReward, replaySale, saleFingerprint } from '../../services/cardFragments';
 import { getSqliteDb } from "../../services/db";
 import { recordSqlitePointLedger } from "../../services/pointLedger";
 import { recordSqliteAssetEvent, recordSqliteAssetEvents } from "../../services/assetEventLog";
-import { 
-  IUserRepository, 
-  IStreamerRepository, 
-  ICouponRepository, 
-  IReportRepository,
-  IAnnouncementRepository,
-  IUserCardRepository,
-  ITradeRepository,
-  INotificationRepository,
-  ISystemConfigRepository,
-  User,
-  UserRanking,
-  UserCardBulkSetting,
-  UserCardBulkSettingUpdate,
-  Streamer,
-  StreamerScheduleResult,
-  Coupon,
-  CardReport,
-  Announcement,
-  Trade,
-  AppNotification
-} from '../interfaces';
+import type { IUserCardRepository, UserCardBulkSetting, UserCardBulkSettingUpdate } from '../interfaces';
 import { STAR_IMAGE_COLUMNS, extractStarImages } from "./shared";
 import { formatUploadUrl } from "../../services/imageService";
 
@@ -60,6 +41,7 @@ export class SqliteUserCardRepository implements IUserCardRepository {
     const db = this.getDb();
     const safeMaxFreeTickets = Math.max(1, Math.floor(maxFreeTickets || 1));
     const txn = db.transaction(() => {
+      if (!db.prepare('SELECT 1 FROM streamers WHERE channel_id = ?').get(channelId)) return { ok: false, reason: 'CHANNEL_NOT_FOUND' };
       const user = db.prepare('SELECT id, point, last_free_draw, free_draw_tickets, bonus_free_draw_tickets FROM users WHERE id = ?').get(userId) as any;
       if (!user) return { ok: false, reason: 'USER_NOT_FOUND' };
 
@@ -95,7 +77,9 @@ export class SqliteUserCardRepository implements IUserCardRepository {
         }
       }
 
-      if (nextFreeTickets > 0) {
+      if (segmentStartIso === null) {
+        freeDrawSource = 'unlimited';
+      } else if (nextFreeTickets > 0) {
         nextFreeTickets -= 1;
         freeDrawSource = 'reset';
         db.prepare('UPDATE users SET free_draw_tickets = ? WHERE id = ?').run(nextFreeTickets, userId);
@@ -186,8 +170,7 @@ export class SqliteUserCardRepository implements IUserCardRepository {
     userId: string,
     channelId: string,
     star: number,
-    materials: { star: number; count: number }[] = [{ star: 0, count: 1 }],
-    reservedByStar: Record<string, number> = {}
+    materials: { star: number; count: number }[] = [{ star: 0, count: 1 }]
   ): Promise<{ ok: boolean; reason: string; newStar?: number }> {
     if (star >= 5) return { ok: false, reason: 'MAX_STAR' };
     const normalizedMaterials = materials
@@ -199,22 +182,16 @@ export class SqliteUserCardRepository implements IUserCardRepository {
     if (newStar > 5) return { ok: false, reason: 'EXCEEDS_MAX_STAR' };
     const db = this.getDb();
     const txn = db.transaction(() => {
-      const reservedCount = (st: number) => Math.max(0, Math.floor(Number(reservedByStar[`${channelId}#${st}`] || 0)));
       const selectAvailableIds = (st: number, count: number, excludeIds: number[] = []) => {
         const rows = db.prepare(
           `SELECT uc.id, uc.serial_number, COALESCE(uc.star, 0) AS star
             FROM user_cards uc
             WHERE uc.user_id = ? AND uc.channel_id = ? AND COALESCE(uc.star, 0) = ?
               AND COALESCE(uc.is_locked, 0) = 0
-              AND NOT EXISTS (
-                SELECT 1 FROM market_listings ml
-                 WHERE ml.user_card_id = uc.id AND ml.status = 'PENDING'
-              )
             ORDER BY uc.id ASC`
         ).all(userId, channelId, st) as { id: number; serial_number: number; star: number }[];
         const excluded = new Set(excludeIds.map((id) => Number(id)));
         return rows
-          .slice(reservedCount(st))
           .filter((row) => !excluded.has(Number(row.id)))
           .slice(0, count);
       };
@@ -313,7 +290,7 @@ export class SqliteUserCardRepository implements IUserCardRepository {
       SELECT uc.*, s.name as streamer_name, s.logo_url as streamer_logo, s.custom_image_url as streamer_custom_image,
              s.custom_image_url_1 as sci1, s.custom_image_url_2 as sci2, s.custom_image_url_3 as sci3,
              s.custom_image_url_4 as sci4, s.custom_image_url_5 as sci5,
-             s.base_value as streamer_base_value, s.follower_count as streamer_follower,
+             s.follower_count as streamer_follower,
              s.is_active as streamer_is_active, s.is_image_banned as streamer_is_image_banned,
              s.serial_number as streamer_serial,
              bi.id as border_id, bi.name as border_name, bi.style_json as border_style,
@@ -354,10 +331,8 @@ export class SqliteUserCardRepository implements IUserCardRepository {
           formatUploadUrl(row.sci4) ?? null,
           formatUploadUrl(row.sci5) ?? null
         ],
-        base_value: row.streamer_base_value,
         follower_count: row.streamer_follower,
         is_image_banned: row.streamer_is_image_banned === 1,
-        activity_score: 0,
         is_active: row.streamer_is_active === 1,
         serial_number: row.streamer_serial || undefined
       }
@@ -380,7 +355,7 @@ export class SqliteUserCardRepository implements IUserCardRepository {
         s.name as streamer_name, s.logo_url as streamer_logo, s.custom_image_url as streamer_custom_image,
         s.custom_image_url_1 as sci1, s.custom_image_url_2 as sci2, s.custom_image_url_3 as sci3,
         s.custom_image_url_4 as sci4, s.custom_image_url_5 as sci5,
-        s.base_value as streamer_base_value, s.follower_count as streamer_follower,
+        s.follower_count as streamer_follower,
         s.is_active as streamer_is_active, s.is_image_banned as streamer_is_image_banned,
         s.serial_number as streamer_serial
       FROM user_cards uc
@@ -390,7 +365,7 @@ export class SqliteUserCardRepository implements IUserCardRepository {
         uc.channel_id, COALESCE(uc.star, 0),
         s.name, s.logo_url, s.custom_image_url, s.custom_image_url_1, s.custom_image_url_2,
         s.custom_image_url_3, s.custom_image_url_4, s.custom_image_url_5,
-        s.base_value, s.follower_count, s.is_active, s.is_image_banned, s.serial_number
+        s.follower_count, s.is_active, s.is_image_banned, s.serial_number
       ORDER BY CASE WHEN MIN(uc.favorite_order) IS NULL THEN 1 ELSE 0 END, MIN(uc.favorite_order) ASC, MAX(uc.id) DESC
     `).all(userId) as any[];
     return rows.map((row: any) => ({
@@ -417,10 +392,8 @@ export class SqliteUserCardRepository implements IUserCardRepository {
           formatUploadUrl(row.sci4) ?? null,
           formatUploadUrl(row.sci5) ?? null
         ],
-        base_value: row.streamer_base_value,
         follower_count: row.streamer_follower,
         is_image_banned: row.streamer_is_image_banned === 1,
-        activity_score: 0,
         is_active: row.streamer_is_active === 1,
         serial_number: row.streamer_serial || undefined
       }
@@ -490,20 +463,13 @@ export class SqliteUserCardRepository implements IUserCardRepository {
     const transaction = db.transaction(() => {
       const ids = updates.map((update) => update.card_id);
       const placeholders = ids.map(() => '?').join(',');
-      const pendingSelect = setting === 'locked'
-        ? ", CASE WHEN EXISTS (SELECT 1 FROM market_listings ml WHERE ml.user_card_id = uc.id AND ml.status = 'PENDING') THEN 1 ELSE 0 END AS pending_market"
-        : '';
       const ownedRows = db.prepare(`
-        SELECT uc.id, uc.favorite_order${pendingSelect}
+        SELECT uc.id, uc.favorite_order
           FROM user_cards uc
          WHERE uc.user_id = ? AND uc.id IN (${placeholders})
-      `).all(userId, ...ids) as Array<{ id: number; favorite_order: number | null; pending_market?: number }>;
+      `).all(userId, ...ids) as Array<{ id: number; favorite_order: number | null }>;
       const ownedById = new Map(ownedRows.map((row) => [Number(row.id), row]));
-      const allowed = updates.filter((update) => {
-        const row = ownedById.get(update.card_id);
-        if (!row) return false;
-        return !(setting === 'locked' && update.value && !!row.pending_market);
-      });
+      const allowed = updates.filter((update) => ownedById.has(update.card_id));
       if (allowed.length === 0) return [];
 
       if (setting === 'hidden' || setting === 'locked') {
@@ -630,150 +596,36 @@ export class SqliteUserCardRepository implements IUserCardRepository {
     return result;
   }
 
-  async deleteByChannel(channelId: string): Promise<number> {
+  async sellCardsAtomic(userId: string, requestId: string, actions: CardSaleItem[]): Promise<CardSaleResult> {
     const db = this.getDb();
-    const txn = db.transaction(() => {
-      const rows = db.prepare(
-        'SELECT id, user_id, channel_id, serial_number, COALESCE(star, 0) AS star, border_item_id, name_effect_item_id FROM user_cards WHERE channel_id = ?'
-      ).all(channelId) as {
-        id: number;
-        user_id: string;
-        channel_id: string;
-        serial_number: number;
-        star: number;
-        border_item_id: number | null;
-        name_effect_item_id: number | null;
-      }[];
-      const result = db.prepare('DELETE FROM user_cards WHERE channel_id = ?').run(channelId);
-      recordSqliteAssetEvents(db, rows.flatMap((row) => {
-        const events: any[] = [{
-          userId: row.user_id,
-          assetType: 'card',
-          action: 'delete',
-          quantity: 1,
-          sourceType: 'admin_streamer_delete',
-          sourceId: channelId,
-          reason: 'streamer_card_delete',
-          description: '관리자 스트리머 카드 일괄 삭제',
-          cardId: Number(row.id),
-          channelId: row.channel_id,
-          serialNumber: Number(row.serial_number),
-          star: Number(row.star || 0)
-        }];
-        for (const itemId of [row.border_item_id, row.name_effect_item_id]) {
-          if (!itemId) continue;
-          events.push({
-            userId: row.user_id,
-            assetType: 'cosmetic',
-            action: 'delete',
-            quantity: 1,
-            sourceType: 'admin_streamer_delete',
-            sourceId: channelId,
-            reason: 'streamer_card_equipped_cosmetic_delete',
-            description: '관리자 카드 일괄 삭제로 장착 코스메틱 제거',
-            cardId: Number(row.id),
-            channelId: row.channel_id,
-            itemId: Number(itemId)
+    const fingerprint = saleFingerprint(actions);
+    return db.transaction(() => {
+      const user = db.prepare('SELECT ticket_fragments FROM users WHERE id = ?').get(userId) as any;
+      if (!user) throw new Error('USER_NOT_FOUND');
+      const prior = db.prepare('SELECT * FROM card_sale_receipts WHERE user_id = ? AND request_id = ?').get(userId, requestId) as any;
+      if (prior) return replaySale(prior, fingerprint);
+      let earned = 0;
+      for (const { channelId, star, count } of actions) {
+        const rows = db.prepare(`SELECT id, serial_number FROM user_cards
+           WHERE user_id = ? AND channel_id = ? AND COALESCE(star, 0) = ? AND COALESCE(is_locked, 0) = 0
+             AND border_item_id IS NULL AND name_effect_item_id IS NULL
+           ORDER BY id LIMIT ?`).all(userId, channelId, star, count) as { id: number; serial_number: number }[];
+        if (rows.length !== count) throw new Error('CARD_SHORTAGE');
+        for (const row of rows) {
+          db.prepare('DELETE FROM user_cards WHERE id = ? AND user_id = ?').run(row.id, userId);
+          recordSqliteAssetEvent(db, {
+            userId, assetType: 'card', action: 'delete', quantity: 1, cardId: Number(row.id),
+            channelId, serialNumber: Number(row.serial_number), star, sourceType: 'card_sell',
+            sourceId: requestId, reason: 'card_sell_delete'
           });
         }
-        return events;
-      }));
-      return result.changes;
-    });
-    return txn();
-  }
-
-  async sellCardsAtomic(userId: string, actions: { channelId: string; star: number; count: number; baseValue: number }[]): Promise<number> {
-    const db = this.getDb();
-    const txn = db.transaction(() => {
-      let total = 0;
-
-      for (const action of actions) {
-        const rows = db.prepare(
-          `SELECT uc.id, uc.channel_id, uc.serial_number, COALESCE(uc.star, 0) AS star,
-                  uc.border_item_id, uc.name_effect_item_id
-            FROM user_cards uc
-            WHERE uc.user_id = ? AND uc.channel_id = ? AND COALESCE(uc.star, 0) = ?
-              AND COALESCE(uc.is_locked, 0) = 0
-              AND uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL
-              AND NOT EXISTS (
-                SELECT 1 FROM market_listings ml
-                 WHERE ml.user_card_id = uc.id AND ml.status = 'PENDING'
-              )
-            ORDER BY uc.id ASC
-            LIMIT ?`
-        ).all(userId, action.channelId, action.star, action.count) as {
-          id: number;
-          channel_id: string;
-          serial_number: number;
-          star: number;
-          border_item_id: number | null;
-          name_effect_item_id: number | null;
-        }[];
-
-        if (rows.length < action.count) {
-          throw new Error('CARD_SHORTAGE');
-        }
-
-        for (const row of rows) {
-          total += Math.round(action.baseValue * (1 + (row.star || 0) * 0.8));
-        }
-
-        const placeholders = rows.map(() => '?').join(',');
-        db.prepare(`DELETE FROM user_cards WHERE id IN (${placeholders})`).run(...rows.map((r) => r.id));
-        recordSqliteAssetEvents(db, rows.flatMap((row) => {
-          const events: any[] = [{
-            userId,
-            assetType: 'card',
-            action: 'delete',
-            quantity: 1,
-            sourceType: 'card_sell',
-            sourceId: row.id,
-            reason: 'card_sell_delete',
-            description: '보유 카드 판매 삭제',
-            cardId: Number(row.id),
-            channelId: row.channel_id,
-            serialNumber: Number(row.serial_number),
-            star: Number(row.star || 0),
-            metadata: { base_value: action.baseValue }
-          }];
-          for (const itemId of [row.border_item_id, row.name_effect_item_id]) {
-            if (!itemId) continue;
-            events.push({
-              userId,
-              assetType: 'cosmetic',
-              action: 'delete',
-              quantity: 1,
-              sourceType: 'card_sell',
-              sourceId: row.id,
-              reason: 'card_sell_equipped_cosmetic_delete',
-              description: '카드 판매로 장착 코스메틱 제거',
-              cardId: Number(row.id),
-              channelId: row.channel_id,
-              itemId: Number(itemId)
-            });
-          }
-          return events;
-        }));
+        earned += rows.length;
       }
-
-      if (total > 0) {
-        db.prepare('UPDATE users SET point = point + ? WHERE id = ?').run(total, userId);
-        recordSqlitePointLedger(db, {
-          userId,
-          amount: total,
-          sourceType: 'card_sell',
-          reason: 'card_sell',
-          description: '보유 카드 판매 보상',
-          metadata: { actions }
-        });
-      }
-
-      return total;
-    });
-
-    return txn();
+      const result = fragmentReward(user.ticket_fragments, earned);
+      db.prepare('UPDATE users SET ticket_fragments = ?, bonus_free_draw_tickets = bonus_free_draw_tickets + ? WHERE id = ?').run(result.ticket_fragments, result.tickets_granted, userId);
+      db.prepare(`INSERT INTO card_sale_receipts (user_id, request_id, fingerprint, fragments_earned, ticket_fragments, tickets_granted)
+              VALUES (?, ?, ?, ?, ?, ?)`).run(userId, requestId, fingerprint, earned, result.ticket_fragments, result.tickets_granted);
+      return result;
+    }).immediate();
   }
 }
-
-// 7. SQLite 거래(1:1 교환) 레포지토리

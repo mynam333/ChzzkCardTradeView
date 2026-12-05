@@ -61,10 +61,7 @@ jobs:
       - name: Test action minigame timing and input
         run: node --experimental-strip-types --test frontend/src/app/actionMinigame*.test.mjs
 
-      - name: Test auction privacy contracts
-        run: node --test frontend/src/app/ShopTabAuctionPrivacy.test.mjs
-
-      - name: Test large inventory and trade selection
+      - name: Test large inventory selection
         run: pnpm --filter frontend test:inventory
 
       - name: Test cosmetic rendering and inventory previews

@@ -26,7 +26,7 @@ describe('weekly reward integrity', () => {
       insert.run(`login:${day}`, 'claim-owner', 'login.daily', date, 1, '{}', `${date}T00:00:00Z`);
       for (let index = 0; index < 8; index++) {
         const meta = JSON.stringify({ game_type: ['quiz','match','fan_meeting','streamer_catch','sequence_relay'][index % 5], channel_id: `card-${index}`, counterparty_user_id: `peer-${index}`, seller_id: `seller-${index}`, buyer_id: `buyer-${index}` });
-        for (const type of ['minigame.success','card.acquired','card.fused','card.sold','trade.completed','market.purchase','market.sale']) {
+        for (const type of ['minigame.success','card.acquired','card.fused','card.sold','cosmetic.equip']) {
           insert.run(`${date}:${index}:${type}`, 'claim-owner', type, `${index}`, 1, meta, `${date}T01:00:00Z`);
         }
       }

@@ -21,14 +21,8 @@ describe('MysqlStreamerRepository PostgreSQL compatibility', () => {
     const repository = new MysqlStreamerRepository();
     const result: StreamerScheduleResult = {
       channel_id: 'channel-live',
-      prev_value: 1000,
-      base_value: 1010,
-      activity_score: 10,
-      broadcast_multiplier: 1,
       add_minutes: isActive ? 2 : 0,
       add_broadcast_count: isActive ? 1 : 0,
-      consumed_chats: 0,
-      polled: true,
       is_active: isActive,
       follower_count: 1000,
       name: '새 채널명',

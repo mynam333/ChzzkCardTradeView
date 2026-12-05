@@ -145,32 +145,28 @@ export const nameEffectStyle = (effect?: { style_json?: string | null; font_url?
  */
 export const nameEffectClass = (effect?: { style_json?: string | null } | null): string => borderClass(effect);
 
-/**
- * 카드 별(0~5성)에 맞는 커스텀 이미지를 해석합니다.
- * 해당 성에 등록된 이미지가 없으면 더 낮은 성의 등록 이미지로 폴백하고,
- * 그래도 없으면 기본 치지직 프로필(logo_url)을 사용합니다.
- */
-export const cardImage = (
-  streamer?: { custom_images?: (string | null)[] | null; custom_image_url?: string | null; logo_url?: string | null } | null,
-  star: number = 0
-): string => {
-  if (!streamer) return '';
-  const imgs = streamer.custom_images && streamer.custom_images.length
-    ? streamer.custom_images
-    : [streamer.custom_image_url ?? null];
-  const s = Math.max(0, Math.min(5, Math.floor(star || 0)));
-  let targetUrl = '';
-  for (let j = s; j >= 0; j--) {
-    if (imgs[j]) {
-      targetUrl = imgs[j] as string;
-      break;
-    }
-  }
-  if (!targetUrl) {
-    targetUrl = streamer.logo_url || '';
-  }
-  return targetUrl;
+type CardImageSource = {
+  custom_images?: (string | null)[] | null;
+  custom_image_url?: string | null;
+  logo_url?: string | null;
+  is_image_banned?: boolean;
 };
+
+function customCardImage(streamer?: CardImageSource | null, star = 0): string {
+  if (!streamer || streamer.is_image_banned) return '';
+  const images = streamer.custom_images?.length ? streamer.custom_images : [streamer.custom_image_url];
+  for (let index = Math.max(0, Math.min(5, Math.floor(star || 0))); index >= 0; index--) {
+    const image = images[index];
+    if (image?.trim()) return image;
+  }
+  return '';
+}
+
+export const hasCustomCardImage = (streamer?: CardImageSource | null, star = 0) =>
+  Boolean(customCardImage(streamer, star));
+
+export const cardImage = (streamer?: CardImageSource | null, star = 0) =>
+  customCardImage(streamer, star) || streamer?.logo_url || '';
 
 /**
  * 스트리머 프로필/아바타 아이콘은 카드 커스텀 이미지와 분리해

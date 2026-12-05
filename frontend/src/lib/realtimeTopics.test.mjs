@@ -5,10 +5,10 @@ import { getRealtimeTopicsForPathname } from './realtimeTopics.ts';
 test('shop and unrelated routes retain their existing topic scopes', () => {
   assert.deepEqual(
     new Set(getRealtimeTopicsForPathname('/shop').split(',')),
-    new Set(['maintenance', 'ranking', 'shop', 'market'])
+    new Set(['maintenance', 'live', 'shop'])
   );
   assert.deepEqual(
     new Set(getRealtimeTopicsForPathname('/inventory').split(',')),
-    new Set(['maintenance', 'ranking'])
+    new Set(['maintenance', 'live'])
   );
 });

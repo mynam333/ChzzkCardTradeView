@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { marketRepository, userCardRepository } from '../repositories';
+import { userCardRepository } from '../repositories';
 import { recordAchievementEvent } from '../services/achievementService';
 import {
   applyBulkCardSettings,
@@ -7,7 +7,7 @@ import {
   type BulkCardSetting,
   type BulkCardSettingUpdate
 } from '../services/bulkCardSettingsService';
-import { clearUserCardsInFlight, scheduleUserRankingRefresh } from './playController';
+import { clearUserCardsInFlight } from './playController';
 
 const SETTINGS = new Set<BulkCardSetting>(['favorite', 'hidden', 'locked']);
 
@@ -54,12 +54,10 @@ export const updateMyCardSettingsBulk = async (req: Request, res: Response) => {
     clearUserCardsInFlight(userId);
     const result = await applyBulkCardSettings(userId, parsed.setting, parsed.updates, {
       userCardRepository,
-      marketRepository
     });
     const succeeded = result.succeededIds.length;
 
     if (succeeded > 0) {
-      if (parsed.setting === 'hidden') scheduleUserRankingRefresh('card_visibility_bulk');
       const succeededSet = new Set(result.succeededIds);
       const succeededUpdates = parsed.updates.filter((update) => succeededSet.has(update.card_id));
       recordAchievementEvent({

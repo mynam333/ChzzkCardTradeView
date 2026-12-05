@@ -9,10 +9,10 @@ const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://chikapo.yuaru.com"
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: "치카포 : 치지직 카드 포럼",
-    template: "%s | 치카포",
+    default: "치카포 Lite | 치지직 스트리머 카드 수집",
+    template: "%s | 치카포 Lite",
   },
-  description: "매일 무료 가챠를 돌려 치지직 최애 스트리머 카드를 수집하고, 실시간 시세 변동에 맞춰 거래하며 나만의 덱을 만들어보세요!",
+  description: "좋아하는 치지직 스트리머 카드를 모으고 꾸며 보세요. 주간 미션과 미니게임으로 보상을 받을 수 있어요.",
   manifest: "/manifest.json",
   // 검색 로봇 기본 허용 (세부 제어는 robots.txt에서)
   robots: {
@@ -30,11 +30,11 @@ export const metadata: Metadata = {
     canonical: SITE_URL,
   },
   // 키워드 (구글에서 직접 활용하지는 않지만 다른 검색엔진에서 참고)
-  keywords: ['치카포', '치지직', '카드', '스트리머', '가챠', '트레이딩카드', '카드포럼', 'CHZZK', 'Chzzk'],
+  keywords: ['치카포 Lite', '치지직', '카드', '스트리머', '가챠', '카드수집', '카드포럼', 'CHZZK', 'Chzzk'],
   // 저작자 정보
-  authors: [{ name: '치카포', url: SITE_URL }],
-  creator: '치카포',
-  publisher: '치카포',
+  authors: [{ name: '치카포 Lite', url: SITE_URL }],
+  creator: '치카포 Lite',
+  publisher: '치카포 Lite',
   icons: {
     icon: "/icon.png",
     apple: "/icon.png",
@@ -43,22 +43,22 @@ export const metadata: Metadata = {
     type: "website",
     locale: "ko_KR",
     url: SITE_URL,
-    title: "치카포 : 치지직 카드 포럼",
-    description: "매일 무료 가챠를 돌려 치지직 최애 스트리머 카드를 수집하고, 실시간 시세 변동에 맞춰 거래하며 나만의 덱을 만들어보세요!",
-    siteName: "치카포 : 치지직 카드 포럼",
+    title: "치카포 Lite | 치지직 스트리머 카드 수집",
+    description: "좋아하는 치지직 스트리머 카드를 모으고 꾸며 보세요. 주간 미션과 미니게임으로 보상을 받을 수 있어요.",
+    siteName: "치카포 Lite | 치지직 스트리머 카드 수집",
     images: [
       {
         url: "/og-image.png",
         width: 1672,
         height: 941,
-        alt: "치카포 : 치지직 카드 포럼",
+        alt: "치카포 Lite | 치지직 스트리머 카드 수집",
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "치카포 : 치지직 카드 포럼",
-    description: "매일 무료 가챠를 돌려 치지직 최애 스트리머 카드를 수집하고, 실시간 시세 변동에 맞춰 거래하며 나만의 덱을 만들어보세요!",
+    title: "치카포 Lite | 치지직 스트리머 카드 수집",
+    description: "좋아하는 치지직 스트리머 카드를 모으고 꾸며 보세요. 주간 미션과 미니게임으로 보상을 받을 수 있어요.",
     images: ["/og-image.png"],
   },
 };

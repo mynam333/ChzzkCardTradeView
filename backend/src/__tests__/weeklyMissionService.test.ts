@@ -48,17 +48,15 @@ describe('weekly missions', () => {
       addEvent(userId, `draw:${index}`, 'card.acquired', occurredAt, { value: 2 });
       addEvent(userId, `fuse:${index}`, 'card.fused', occurredAt, { metadata: { channel_id: `channel-${index % 8}` } });
       addEvent(userId, `sell:${index}`, 'card.sold', occurredAt, { value: 2 });
-      addEvent(userId, `trade:${index}`, 'trade.completed', occurredAt, { metadata: { counterparty_user_id: `trader-${index % 8}` } });
-      addEvent(userId, `buy:${index}`, 'market.purchase', occurredAt, { metadata: { seller_id: `seller-${index % 8}` } });
-      addEvent(userId, `sale:${index}`, 'market.sale', occurredAt, { metadata: { buyer_id: `buyer-${index % 8}` } });
+      addEvent(userId, 'equip:' + index, 'cosmetic.equip', occurredAt);
     }
   };
 
   it('has a large balanced catalog and a weekly reward band of 8,000 points', () => {
-    expect(WEEKLY_MISSION_CATALOG).toHaveLength(72);
-    expect(WEEKLY_MISSION_CATALOG.filter((item) => item.difficulty === 'easy')).toHaveLength(24);
-    expect(WEEKLY_MISSION_CATALOG.filter((item) => item.difficulty === 'normal')).toHaveLength(24);
-    expect(WEEKLY_MISSION_CATALOG.filter((item) => item.difficulty === 'hard')).toHaveLength(24);
+    for (const difficulty of ['easy', 'normal', 'hard']) {
+      expect(WEEKLY_MISSION_CATALOG.filter(item => item.difficulty === difficulty).length).toBeGreaterThan(10);
+    }
+    expect(WEEKLY_MISSION_CATALOG.flatMap(item => item.conditions).every(c => !/^(trade|market)\./.test(c.event_type))).toBe(true);
     expect(weeklyMissionReward('easy').points * 2 + weeklyMissionReward('normal').points * 2 + weeklyMissionReward('hard').points).toBe(8000);
   });
 

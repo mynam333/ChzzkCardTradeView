@@ -74,7 +74,8 @@ const idiomChanges: readonly NameChange[] = [
 
 const revisions = [
   { key: 'achievement_names_2026_11_20', changes: originalChanges },
-  { key: 'achievement_names_2026_11_20_idioms', changes: idiomChanges }
+  { key: 'achievement_names_2026_11_20_idioms', changes: idiomChanges },
+  { key: 'achievement_names_lite', changes: [['album_grand_archive', '치카포 카드 박물관', '치카포 Lite 카드 박물관']] as const }
 ];
 
 export const applyAchievementNameRevision = async (): Promise<void> => {

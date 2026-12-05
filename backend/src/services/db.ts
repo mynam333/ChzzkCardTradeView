@@ -410,6 +410,18 @@ const normalizeMysqlIsoDateColumn = async (db: MysqlDb, table: string, column: s
 };
 
 const ensureMysqlCompatibilityMigrations = async (db: MysqlDb) => {
+  await ensureMysqlColumn(db, 'users', 'ticket_fragments', 'ticket_fragments INT NOT NULL DEFAULT 0');
+  await db.run(`CREATE TABLE IF NOT EXISTS card_sale_receipts (
+    user_id VARCHAR(191) NOT NULL,
+    request_id VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    fingerprint CHAR(64) NOT NULL,
+    fragments_earned INTEGER NOT NULL,
+    ticket_fragments INTEGER NOT NULL,
+    tickets_granted INTEGER NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, request_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;`);
   await ensureMysqlColumn(db, 'streamers', 'lifecycle_id', 'lifecycle_id VARCHAR(64) NULL AFTER registered_by');
   await db.run("UPDATE streamers SET lifecycle_id = UUID() WHERE lifecycle_id IS NULL OR lifecycle_id = ''");
   await ensureMysqlColumn(db, 'coupons', 'rewards', 'rewards JSON NULL AFTER reward_quantity');
@@ -573,44 +585,7 @@ const ensureMysqlCompatibilityMigrations = async (db: MysqlDb) => {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
   await ensureMysqlTableCollation(db, 'asset_event_logs');
-  await db.run(`
-    CREATE TABLE IF NOT EXISTS user_asset_rankings (
-      user_id VARCHAR(191) PRIMARY KEY,
-      username VARCHAR(191) NOT NULL,
-      avatar_url TEXT NULL,
-      role VARCHAR(24) NOT NULL DEFAULT 'USER',
-      point BIGINT NOT NULL DEFAULT 0,
-      last_free_draw DATETIME NULL,
-      banned_until DATETIME NULL,
-      ban_reason VARCHAR(255) NULL,
-      status_message VARCHAR(160) NULL,
-      last_seen_at DATETIME NULL,
-      created_at DATETIME NULL,
-      card_count BIGINT NOT NULL DEFAULT 0,
-      cards_value BIGINT NOT NULL DEFAULT 0,
-      total_asset BIGINT NOT NULL DEFAULT 0,
-      total_rank BIGINT NOT NULL,
-      cards_rank BIGINT NOT NULL,
-      snapshot_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_user_asset_rankings_total (total_rank, user_id),
-      INDEX idx_user_asset_rankings_cards (cards_rank, user_id),
-      INDEX idx_user_asset_rankings_username (username)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-  `);
-  await ensureMysqlTableCollation(db, 'user_asset_rankings');
-  await ensureMysqlColumn(db, 'user_asset_rankings', 'last_seen_at', 'last_seen_at DATETIME NULL AFTER status_message');
-  await db.run(`
-    CREATE TABLE IF NOT EXISTS user_asset_ranking_cards (
-      user_id VARCHAR(191) NOT NULL,
-      channel_id VARCHAR(191) NOT NULL,
-      star INT NOT NULL DEFAULT 0,
-      card_count BIGINT NOT NULL DEFAULT 0,
-      PRIMARY KEY (user_id, channel_id, star),
-      INDEX idx_user_asset_ranking_cards_channel_star_user (channel_id, star, user_id),
-      INDEX idx_user_asset_ranking_cards_user (user_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-  `);
-  await ensureMysqlTableCollation(db, 'user_asset_ranking_cards');
+
   await db.run(`
     CREATE TABLE IF NOT EXISTS subscription_title_rules (
       id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -833,9 +808,6 @@ const ensureMysqlCompatibilityMigrations = async (db: MysqlDb) => {
   await ensureMysqlColumn(db, 'minigame_sessions', 'progress_revision', 'progress_revision INT NOT NULL DEFAULT 0 AFTER progress_data');
   await ensureMysqlColumn(db, 'minigame_sessions', 'expires_at', 'expires_at VARCHAR(64) NULL AFTER progress_revision');
   await ensureMysqlColumn(db, 'minigame_sessions', 'result_data', 'result_data MEDIUMTEXT NULL AFTER expires_at');
-  await ensureMysqlIndex(db, 'streamers', 'idx_streamers_base_value', '(base_value DESC, channel_id)');
-  await ensureMysqlIndex(db, 'value_history', 'idx_value_history_channel_recorded', '(channel_id, recorded_at DESC)');
-  await ensureMysqlIndex(db, 'value_history', 'idx_value_history_recorded_channel', '(recorded_at DESC, channel_id)');
   await ensureMysqlIndex(db, 'minigame_sessions', 'idx_minigame_sessions_status_created', '(status, created_at, id)');
   await ensureMysqlIndex(db, 'minigame_sessions', 'idx_minigame_sessions_user_game_status_created', '(user_id, game_type, status, created_at DESC)');
   await ensureMysqlIndex(db, 'minigame_sessions', 'idx_minigame_sessions_user_status_paid_created', '(user_id, status, ticket_spent_type, created_at DESC)');
@@ -847,11 +819,7 @@ const ensureMysqlCompatibilityMigrations = async (db: MysqlDb) => {
   await ensureMysqlIndex(db, 'market_listings', 'idx_market_listings_status_type_updated', '(status, listing_type, updated_at DESC, id DESC)');
   await ensureMysqlIndex(db, 'market_listings', 'idx_market_listings_status_type_created', '(status, listing_type, created_at, id)');
   await ensureMysqlIndex(db, 'market_listings', 'idx_market_listings_status_price', '(status, price, id)');
-  await ensureMysqlIndex(db, 'market_listings', 'idx_market_listings_status_auction_end', '(status, auction_ends_at, id)');
-  await ensureMysqlIndex(db, 'market_listings', 'idx_market_listings_bidder_active', '(status, listing_type, current_bidder_id, bid_reserved)');
   await ensureMysqlIndex(db, 'market_listings', 'idx_market_listings_status_type_auction_end', '(status, listing_type, auction_ends_at, id)');
-  await ensureMysqlIndex(db, 'market_listings', 'idx_market_listings_seller_status_type', '(seller_id, status, listing_type)');
-  await ensureMysqlIndex(db, 'market_listings', 'idx_market_listings_buyer_status', '(buyer_id, status)');
   await dropMysqlSingleColumnUniqueIndexes(db, 'market_listings', 'user_card_id');
   await ensureMysqlUniqueIndex(db, 'market_listings', 'idx_market_listings_pending_card', '(pending_user_card_id)');
   await normalizeMysqlIsoDateColumn(db, 'market_listings', 'auction_ends_at');
@@ -938,6 +906,21 @@ const ensureMysqlCompatibilityMigrations = async (db: MysqlDb) => {
 };
 
 export const ensurePostgresCompatibilityMigrations = async (db: PostgresDb) => {
+  await db.run('ALTER TABLE users ADD COLUMN IF NOT EXISTS ticket_fragments INTEGER NOT NULL DEFAULT 0 CHECK (ticket_fragments BETWEEN 0 AND 2)');
+  await db.run(`CREATE TABLE IF NOT EXISTS card_sale_receipts (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    fragments_earned INTEGER NOT NULL,
+    ticket_fragments INTEGER NOT NULL,
+    tickets_granted INTEGER NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, request_id)
+);`);
+  await db.run(`CREATE TABLE IF NOT EXISTS user_image_blinds (
+    user_id TEXT NOT NULL, image_key TEXT NOT NULL, image_url TEXT,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, image_key)
+  )`);
   const dedupeIndexByTable: Record<string, string> = {
     user_achievements: 'uniq_user_achievement_repeat',
     user_achievement_stats: 'uniq_user_achievement_stats_key',
@@ -1361,8 +1344,6 @@ export const ensurePostgresCompatibilityMigrations = async (db: PostgresDb) => {
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_id_trgm ON users USING GIN (id gin_trgm_ops)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_banned_until ON users (banned_until) WHERE banned_until IS NOT NULL');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_streamers_name_trgm ON streamers USING GIN (name gin_trgm_ops)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_streamers_active_value ON streamers (is_active, base_value DESC)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_streamers_base_value ON streamers (base_value DESC, channel_id)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_shop_items_active_listed ON shop_items (active, listed_at DESC, id DESC)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_shop_items_limited_sale ON shop_items (active, sale_start_at, sale_end_at, limited_total_quantity, sold_quantity)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_cards_user_visible ON user_cards (user_id, is_hidden)');
@@ -1373,22 +1354,11 @@ export const ensurePostgresCompatibilityMigrations = async (db: PostgresDb) => {
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_cards_unlocked_user_channel_id ON user_cards (user_id, channel_id, id) WHERE is_locked IS NOT TRUE');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_cards_user_inventory_order ON user_cards (user_id, favorite_order, id DESC)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_cards_user_favorite_max ON user_cards (user_id, favorite_order DESC) WHERE favorite_order IS NOT NULL');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_value_history_channel_recorded ON value_history (channel_id, recorded_at DESC)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_value_history_recorded_channel ON value_history (recorded_at DESC, channel_id)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_asset_rankings_total ON user_asset_rankings (total_rank, user_id)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_asset_rankings_cards ON user_asset_rankings (cards_rank, user_id)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_asset_rankings_username_trgm ON user_asset_rankings USING GIN (username gin_trgm_ops)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_asset_ranking_cards_channel_star_user ON user_asset_ranking_cards (channel_id, star, user_id)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_asset_ranking_cards_user ON user_asset_ranking_cards (user_id)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_listings_status_updated ON market_listings (status, updated_at DESC, id DESC)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_listings_status_created_latest ON market_listings (status, created_at DESC, id DESC)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_listings_status_type_updated ON market_listings (status, listing_type, updated_at DESC, id DESC)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_listings_status_type_created ON market_listings (status, listing_type, created_at, id)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_listings_status_price ON market_listings (status, price, id)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_listings_status_auction_end ON market_listings (status, auction_ends_at, id)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_listings_bidder_active ON market_listings (status, listing_type, current_bidder_id, bid_reserved)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_listings_seller_status_type ON market_listings (seller_id, status, listing_type)');
-  await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_listings_buyer_status ON market_listings (buyer_id, status)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_listings_pending_created_latest ON market_listings (created_at DESC, id DESC) WHERE status = \'PENDING\'');
   await ensureIndex('CREATE UNIQUE INDEX IF NOT EXISTS idx_market_listings_pending_card ON market_listings (pending_user_card_id)');
   await ensureIndex('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_market_bids_listing ON market_bids (listing_id, amount DESC)');
@@ -1640,6 +1610,9 @@ export const initDatabaseConnection = async (
       } catch (e) {
         console.log('[DB Migration] users 테이블에 free_draw_tickets 컬럼이 없어 추가합니다.');
         sqliteDb.exec("ALTER TABLE users ADD COLUMN free_draw_tickets INTEGER NOT NULL DEFAULT 0;");
+      }
+      if (!sqliteDb.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'ticket_fragments'").get()) {
+        sqliteDb.exec('ALTER TABLE users ADD COLUMN ticket_fragments INTEGER NOT NULL DEFAULT 0 CHECK (ticket_fragments BETWEEN 0 AND 2)');
       }
       try {
         sqliteDb.prepare("SELECT bonus_free_draw_tickets FROM users LIMIT 1").get();
@@ -1898,50 +1871,8 @@ export const initDatabaseConnection = async (
       sqliteDb.exec("CREATE INDEX IF NOT EXISTS idx_user_cards_channel_star_visible ON user_cards(channel_id, star, is_hidden);");
       sqliteDb.exec("CREATE INDEX IF NOT EXISTS idx_user_cards_user_inventory_order ON user_cards(user_id, favorite_order, id DESC);");
       sqliteDb.exec("CREATE INDEX IF NOT EXISTS idx_user_cards_user_favorite_max ON user_cards(user_id, favorite_order DESC) WHERE favorite_order IS NOT NULL;");
-      sqliteDb.exec(`
-        CREATE TABLE IF NOT EXISTS user_asset_rankings (
-          user_id TEXT PRIMARY KEY,
-          username TEXT NOT NULL,
-          avatar_url TEXT,
-          role TEXT DEFAULT 'USER',
-          point INTEGER NOT NULL DEFAULT 0,
-          last_free_draw TEXT,
-          banned_until TEXT,
-          ban_reason TEXT,
-          status_message TEXT,
-          last_seen_at TEXT,
-          created_at TEXT,
-          card_count INTEGER NOT NULL DEFAULT 0,
-          cards_value INTEGER NOT NULL DEFAULT 0,
-          total_asset INTEGER NOT NULL DEFAULT 0,
-          total_rank INTEGER NOT NULL,
-          cards_rank INTEGER NOT NULL,
-          snapshot_at TEXT DEFAULT (datetime('now'))
-        );
-      `);
-      try {
-        sqliteDb.prepare("SELECT last_seen_at FROM user_asset_rankings LIMIT 1").get();
-      } catch (e) {
-        console.log('[DB Migration] user_asset_rankings 테이블에 last_seen_at 컬럼이 없어 추가합니다.');
-        sqliteDb.exec("ALTER TABLE user_asset_rankings ADD COLUMN last_seen_at TEXT;");
-      }
-      sqliteDb.exec("CREATE INDEX IF NOT EXISTS idx_user_asset_rankings_total ON user_asset_rankings(total_rank, user_id);");
-      sqliteDb.exec("CREATE INDEX IF NOT EXISTS idx_user_asset_rankings_cards ON user_asset_rankings(cards_rank, user_id);");
-      sqliteDb.exec("CREATE INDEX IF NOT EXISTS idx_user_asset_rankings_username ON user_asset_rankings(username);");
-      sqliteDb.exec(`
-        CREATE TABLE IF NOT EXISTS user_asset_ranking_cards (
-          user_id TEXT NOT NULL,
-          channel_id TEXT NOT NULL,
-          star INTEGER NOT NULL DEFAULT 0,
-          card_count INTEGER NOT NULL DEFAULT 0,
-          PRIMARY KEY (user_id, channel_id, star)
-        );
-      `);
-      sqliteDb.exec("CREATE INDEX IF NOT EXISTS idx_user_asset_ranking_cards_channel_star_user ON user_asset_ranking_cards(channel_id, star, user_id);");
-      sqliteDb.exec("CREATE INDEX IF NOT EXISTS idx_user_asset_ranking_cards_user ON user_asset_ranking_cards(user_id);");
-      sqliteDb.exec("CREATE INDEX IF NOT EXISTS idx_streamers_base_value ON streamers(base_value DESC, channel_id);");
-      sqliteDb.exec("CREATE INDEX IF NOT EXISTS idx_value_history_channel_recorded ON value_history(channel_id, recorded_at DESC);");
-      sqliteDb.exec("CREATE INDEX IF NOT EXISTS idx_value_history_recorded_channel ON value_history(recorded_at DESC, channel_id);");
+
+
       try {
         sqliteDb.prepare("SELECT reward_type FROM coupons LIMIT 1").get();
       } catch (e) {
@@ -2134,12 +2065,8 @@ export const initDatabaseConnection = async (
       sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_market_listings_status_type_updated ON market_listings(status, listing_type, updated_at DESC, id DESC);`);
       sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_market_listings_status_type_created ON market_listings(status, listing_type, created_at, id);`);
       sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_market_listings_status_price ON market_listings(status, price, id);`);
-      sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_market_listings_status_auction_end ON market_listings(status, auction_ends_at, id);`);
-      sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_market_listings_bidder_active ON market_listings(status, listing_type, current_bidder_id, bid_reserved);`);
       sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_market_listings_sold_updated_card ON market_listings(status, updated_at DESC, user_card_id, price);`);
       sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_market_listings_participants ON market_listings(seller_id, buyer_id, current_bidder_id);`);
-      sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_market_listings_seller_status_type ON market_listings(seller_id, status, listing_type);`);
-      sqliteDb.exec(`CREATE INDEX IF NOT EXISTS idx_market_listings_buyer_status ON market_listings(buyer_id, status);`);
       try {
         const db = sqliteDb;
         if (!db) throw new Error('SQLITE_DB_NOT_READY');

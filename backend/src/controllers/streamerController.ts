@@ -1,3 +1,8 @@
+import { settleStreamerCardDeletion } from '../services/cardDeletionSettlement';
+import { formatCardDeletionCompensationBody } from '../services/cardDeletionCompensation';
+import { createRealtimeNotification } from '../services/notificationDelivery';
+import { clearDrawPoolCache, clearUserCardsInFlight } from './playController';
+import { sendPushToUser } from './pushController';
 import { Response } from 'express';
 import { streamerRepository } from '../repositories';
 import { getDbMode } from '../services/db';
@@ -123,5 +128,38 @@ export const uploadCustomImage = async (req: AuthenticatedRequest, res: Response
       message: '서버 내부 문제로 인해 이미지 처리를 실패했습니다.',
       details: IS_PRODUCTION ? undefined : err.message
     });
+  }
+};
+
+export const deleteOwnStreamerCard = async (req: AuthenticatedRequest, res: Response) => {
+  const channelId = req.user?.id;
+  if (!channelId) return res.status(401).json({ error: 'Unauthorized', message: '로그인이 필요합니다.' });
+  if (req.body?.channel_id && req.body.channel_id !== channelId) {
+    return res.status(403).json({ error: 'Forbidden', message: '본인 채널의 카드만 삭제할 수 있습니다.' });
+  }
+  try {
+    const streamer = await streamerRepository.findById(channelId);
+    if (!streamer) return res.status(404).json({ error: 'NotFound', message: '등록된 본인 카드가 없습니다.' });
+    if (!req.body?.lifecycle_id || req.body.lifecycle_id !== streamer.lifecycle_id) {
+      return res.status(409).json({ error: 'RegistrationChanged', message: '카드가 다시 등록되었습니다. 본인 카드를 다시 확인해 주세요.' });
+    }
+    const result = await settleStreamerCardDeletion(streamer, {
+      preventReregistration: true, blockedBy: channelId, blockReason: '스트리머 본인 카드 삭제'
+    });
+    clearDrawPoolCache();
+    for (const owner of result.users) {
+      clearUserCardsInFlight(owner.user_id);
+      const title = '보유 카드 삭제 및 보상 지급';
+      const body = formatCardDeletionCompensationBody(streamer.name, owner);
+      sendPushToUser(owner.user_id, title, body, '/inventory').catch(() => undefined);
+      createRealtimeNotification({ user_id: owner.user_id, title, body, link: 'inventory' }).catch(() => undefined);
+    }
+    const { users, ...summary } = result;
+    return res.status(200).json({ message: '본인 카드를 삭제했습니다.', ...summary });
+  } catch (err: any) {
+    if (err.message === 'STREAMER_LIFECYCLE_CHANGED') {
+      return res.status(409).json({ error: 'RegistrationChanged', message: '카드가 다시 등록되었습니다. 본인 카드를 다시 확인해 주세요.' });
+    }
+    return res.status(500).json({ error: 'InternalServerError', message: '본인 카드 삭제 처리에 실패했습니다.' });
   }
 };

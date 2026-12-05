@@ -9,10 +9,8 @@ vi.mock('../repositories', () => ({
   userRepository: {},
   streamerRepository: {},
   systemConfigRepository: {},
-  marketRepository: {},
   titleRepository: {}
 }));
-vi.mock('../controllers/tradeController', () => ({ getUserReservations: vi.fn() }));
 vi.mock('../services/achievementService', () => ({ recordAchievementEvent: vi.fn() }));
 
 import { clearUserCardsInFlight, getUserCards } from '../controllers/playController';
@@ -69,7 +67,7 @@ describe('getUserCards compact opt-in', () => {
     await getUserCards({ user: { id: 'user-a' }, query: {} } as any, res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.body).toBe(legacyCards);
+    expect(res.body).toEqual(legacyCards);
     expect(Array.isArray(res.body)).toBe(true);
     expect(res.headers['Cache-Control']).toBe('private, no-store');
   });
@@ -104,7 +102,7 @@ describe('getUserCards compact opt-in', () => {
     release(legacyCards);
     await Promise.all([legacyRequest, compactRequest]);
 
-    expect(legacyRes.body).toBe(legacyCards);
+    expect(legacyRes.body).toEqual(legacyCards);
     expect(compactRes.body.version).toBe(1);
   });
 

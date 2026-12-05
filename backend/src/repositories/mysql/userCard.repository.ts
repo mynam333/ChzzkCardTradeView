@@ -1,6 +1,9 @@
+import { lockEconomyChannels } from '../../services/economyChannelLock';
+import type { CardSaleItem, CardSaleResult } from '../interfaces';
+import { fragmentReward, replaySale, saleFingerprint } from '../../services/cardFragments';
 import { getMysqlDb, getSqlDialect } from '../../services/db';
 import { recordMysqlPointLedger } from '../../services/pointLedger';
-import { recordMysqlAssetEvent, recordMysqlAssetEvents } from '../../services/assetEventLog';
+import { ensureMysqlAssetEventLogReady, recordMysqlAssetEvent, recordMysqlAssetEvents } from '../../services/assetEventLog';
 import { IUserCardRepository, UserCardBulkSetting, UserCardBulkSettingUpdate } from '../interfaces';
 import { formatUploadUrl } from '../../services/imageService';
 import { parseMysqlDateTimeMs, toSqlDateTime } from './dateUtils';
@@ -54,8 +57,10 @@ export class MysqlUserCardRepository implements IUserCardRepository {
     free_draw_tickets_left?: number;
     bonus_free_draw_tickets_left?: number;
   }> {
+    await ensureMysqlAssetEventLogReady(this.getDb());
     const safeMaxFreeTickets = Math.max(1, Math.floor(maxFreeTickets || 1));
     return this.getDb().transaction(async (tx) => {
+      if (!(await lockEconomyChannels(tx, [channelId])).length) return { ok: false, reason: 'CHANNEL_NOT_FOUND' };
       const user = await tx.get('SELECT id, point, last_free_draw, free_draw_tickets, bonus_free_draw_tickets FROM users WHERE id = ? FOR UPDATE', userId);
       if (!user) return { ok: false, reason: 'USER_NOT_FOUND' };
 
@@ -96,7 +101,9 @@ export class MysqlUserCardRepository implements IUserCardRepository {
         }
       }
 
-      if (nextFreeTickets > 0) {
+      if (segmentStartIso === null) {
+        freeDrawSource = 'unlimited';
+      } else if (nextFreeTickets > 0) {
         nextFreeTickets -= 1;
         freeDrawSource = 'reset';
         const spent = await tx.run('UPDATE users SET free_draw_tickets = ? WHERE id = ? AND free_draw_tickets > 0', nextFreeTickets, userId);
@@ -178,8 +185,7 @@ export class MysqlUserCardRepository implements IUserCardRepository {
     userId: string,
     channelId: string,
     star: number,
-    materials: { star: number; count: number }[] = [{ star: 0, count: 1 }],
-    reservedByStar: Record<string, number> = {}
+    materials: { star: number; count: number }[] = [{ star: 0, count: 1 }]
   ): Promise<{ ok: boolean; reason: string; newStar?: number }> {
     if (star >= 5) return { ok: false, reason: 'MAX_STAR' };
     const normalizedMaterials = materials
@@ -190,22 +196,21 @@ export class MysqlUserCardRepository implements IUserCardRepository {
     const newStar = star + gain;
     if (newStar > 5) return { ok: false, reason: 'EXCEEDS_MAX_STAR' };
     try {
+      await ensureMysqlAssetEventLogReady(this.getDb());
       await this.getDb().transaction(async (tx) => {
-        const reservedCount = (st: number) => Math.max(0, Math.floor(Number(reservedByStar[`${channelId}#${st}`] || 0)));
+        if (!(await lockEconomyChannels(tx, [channelId])).length) throw new Error('NO_TARGET');
         const selectAvailableIds = async (st: number, count: number, excludeIds: number[] = []) => {
           const rows = await tx.all<{ id: number; serial_number: number; star: number }>(
             `SELECT uc.id, uc.serial_number, COALESCE(uc.star, 0) AS star
                FROM user_cards uc
               WHERE uc.user_id = ? AND uc.channel_id = ? AND COALESCE(uc.star, 0) = ?
                 AND COALESCE(uc.is_locked, 0) = 0
-                AND NOT EXISTS (SELECT 1 FROM market_listings ml WHERE ml.user_card_id = uc.id AND ml.status = 'PENDING')
               ORDER BY uc.id ASC
               FOR UPDATE`,
             userId, channelId, st
           );
           const excluded = new Set(excludeIds.map((id) => Number(id)));
           return rows
-            .slice(reservedCount(st))
             .filter((row) => !excluded.has(Number(row.id)))
             .slice(0, count);
         };
@@ -328,10 +333,8 @@ export class MysqlUserCardRepository implements IUserCardRepository {
           formatUploadUrl(row.sci4) ?? null,
           formatUploadUrl(row.sci5) ?? null
         ],
-        base_value: row.streamer_base_value,
         follower_count: row.streamer_follower,
         is_image_banned: row.streamer_is_image_banned === 1 || row.streamer_is_image_banned === true,
-        activity_score: 0,
         is_active: row.streamer_is_active === 1 || row.streamer_is_active === true,
         serial_number: row.streamer_serial || undefined
       }
@@ -343,7 +346,7 @@ export class MysqlUserCardRepository implements IUserCardRepository {
       SELECT uc.*, s.name as streamer_name, s.logo_url as streamer_logo, s.custom_image_url as streamer_custom_image,
              s.custom_image_url_1 as sci1, s.custom_image_url_2 as sci2, s.custom_image_url_3 as sci3,
              s.custom_image_url_4 as sci4, s.custom_image_url_5 as sci5,
-             s.base_value as streamer_base_value, s.follower_count as streamer_follower,
+             s.follower_count as streamer_follower,
              s.is_active as streamer_is_active, s.is_image_banned as streamer_is_image_banned,
              s.serial_number as streamer_serial
       FROM user_cards uc
@@ -387,7 +390,7 @@ export class MysqlUserCardRepository implements IUserCardRepository {
         s.name as streamer_name, s.logo_url as streamer_logo, s.custom_image_url as streamer_custom_image,
         s.custom_image_url_1 as sci1, s.custom_image_url_2 as sci2, s.custom_image_url_3 as sci3,
         s.custom_image_url_4 as sci4, s.custom_image_url_5 as sci5,
-        s.base_value as streamer_base_value, s.follower_count as streamer_follower,
+        s.follower_count as streamer_follower,
         s.is_active as streamer_is_active, s.is_image_banned as streamer_is_image_banned,
         s.serial_number as streamer_serial
       FROM user_cards uc
@@ -397,7 +400,7 @@ export class MysqlUserCardRepository implements IUserCardRepository {
         uc.channel_id, COALESCE(uc.star, 0),
         s.name, s.logo_url, s.custom_image_url, s.custom_image_url_1, s.custom_image_url_2,
         s.custom_image_url_3, s.custom_image_url_4, s.custom_image_url_5,
-        s.base_value, s.follower_count, s.is_active, s.is_image_banned, s.serial_number
+        s.follower_count, s.is_active, s.is_image_banned, s.serial_number
       ORDER BY CASE WHEN MIN(uc.favorite_order) IS NULL THEN 1 ELSE 0 END, MIN(uc.favorite_order) ASC, MAX(uc.id) DESC
     `, userId);
     return rows.map((row: any) => ({
@@ -424,10 +427,8 @@ export class MysqlUserCardRepository implements IUserCardRepository {
           formatUploadUrl(row.sci4) ?? null,
           formatUploadUrl(row.sci5) ?? null
         ],
-        base_value: row.streamer_base_value,
         follower_count: row.streamer_follower,
         is_image_banned: row.streamer_is_image_banned === 1 || row.streamer_is_image_banned === true,
-        activity_score: 0,
         is_active: row.streamer_is_active === 1 || row.streamer_is_active === true,
         serial_number: row.streamer_serial || undefined
       }
@@ -490,21 +491,14 @@ export class MysqlUserCardRepository implements IUserCardRepository {
     return this.getDb().transaction(async (tx) => {
       const ids = updates.map((update) => update.card_id);
       const placeholders = ids.map(() => '?').join(',');
-      const pendingSelect = setting === 'locked'
-        ? ", CASE WHEN EXISTS (SELECT 1 FROM market_listings ml WHERE ml.user_card_id = uc.id AND ml.status = 'PENDING') THEN 1 ELSE 0 END AS pending_market"
-        : '';
-      const ownedRows = await tx.all<{ id: number; favorite_order: number | null; pending_market?: number | boolean }>(`
-        SELECT uc.id, uc.favorite_order${pendingSelect}
+      const ownedRows = await tx.all<{ id: number; favorite_order: number | null }>(`
+        SELECT uc.id, uc.favorite_order
           FROM user_cards uc
          WHERE uc.user_id = ? AND uc.id IN (${placeholders})
          FOR UPDATE
       `, userId, ...ids);
       const ownedById = new Map(ownedRows.map((row) => [Number(row.id), row]));
-      const allowed = updates.filter((update) => {
-        const row = ownedById.get(update.card_id);
-        if (!row) return false;
-        return !(setting === 'locked' && update.value && !!row.pending_market);
-      });
+      const allowed = updates.filter((update) => ownedById.has(update.card_id));
       if (allowed.length === 0) return [];
 
       if (setting === 'hidden' || setting === 'locked') {
@@ -632,133 +626,45 @@ export class MysqlUserCardRepository implements IUserCardRepository {
     return result;
   }
 
-  async deleteByChannel(channelId: string): Promise<number> {
-    return this.getDb().transaction(async (tx) => {
-      const rows = await tx.all<{
-        id: number;
-        user_id: string;
-        channel_id: string;
-        serial_number: number;
-        star: number;
-        border_item_id: number | null;
-        name_effect_item_id: number | null;
-      }>(
-        'SELECT id, user_id, channel_id, serial_number, COALESCE(star, 0) AS star, border_item_id, name_effect_item_id FROM user_cards WHERE channel_id = ? FOR UPDATE',
-        channelId
+  async sellCardsAtomic(userId: string, requestId: string, actions: CardSaleItem[]): Promise<CardSaleResult> {
+    const db = this.getDb();
+    const fingerprint = saleFingerprint(actions);
+    if (getSqlDialect() === 'postgres') {
+      const row = await db.get<{ result: CardSaleResult }>(
+        'SELECT sell_cards_atomic(?, ?, ?, CAST(? AS TEXT)::jsonb) AS result',
+        userId, requestId, fingerprint, JSON.stringify(actions)
       );
-      const result = await tx.run('DELETE FROM user_cards WHERE channel_id = ?', channelId);
-      await recordMysqlAssetEvents(tx, rows.flatMap((row) => {
-        const events: any[] = [{
-          userId: row.user_id,
-          assetType: 'card',
-          action: 'delete',
-          quantity: 1,
-          sourceType: 'admin_streamer_delete',
-          sourceId: channelId,
-          reason: 'streamer_card_delete',
-          description: '관리자 스트리머 카드 일괄 삭제',
-          cardId: Number(row.id),
-          channelId: row.channel_id,
-          serialNumber: Number(row.serial_number),
-          star: Number(row.star || 0)
-        }];
-        for (const itemId of [row.border_item_id, row.name_effect_item_id]) {
-          if (!itemId) continue;
-          events.push({
-            userId: row.user_id,
-            assetType: 'cosmetic',
-            action: 'delete',
-            quantity: 1,
-            sourceType: 'admin_streamer_delete',
-            sourceId: channelId,
-            reason: 'streamer_card_equipped_cosmetic_delete',
-            description: '관리자 카드 일괄 삭제로 장착 코스메틱 제거',
-            cardId: Number(row.id),
-            channelId: row.channel_id,
-            itemId: Number(itemId)
+      return row!.result;
+    }
+    await ensureMysqlAssetEventLogReady(db);
+    return db.transaction(async (tx) => {
+      await lockEconomyChannels(tx, actions.map((item) => item.channelId));
+      const user = await tx.get('SELECT ticket_fragments FROM users WHERE id = ? FOR UPDATE', userId);
+      if (!user) throw new Error('USER_NOT_FOUND');
+      const prior = await tx.get('SELECT * FROM card_sale_receipts WHERE user_id = ? AND request_id = ? FOR UPDATE', userId, requestId);
+      if (prior) return replaySale(prior, fingerprint);
+      let earned = 0;
+      for (const { channelId, star, count } of actions) {
+        const rows = await tx.all(`SELECT id, serial_number FROM user_cards
+           WHERE user_id = ? AND channel_id = ? AND COALESCE(star, 0) = ? AND COALESCE(is_locked, 0) = 0
+             AND border_item_id IS NULL AND name_effect_item_id IS NULL
+           ORDER BY id LIMIT ? FOR UPDATE`, userId, channelId, star, count);
+        if (rows.length !== count) throw new Error('CARD_SHORTAGE');
+        for (const row of rows) {
+          await tx.run('DELETE FROM user_cards WHERE id = ? AND user_id = ?', row.id, userId);
+          await recordMysqlAssetEvent(tx, {
+            userId, assetType: 'card', action: 'delete', quantity: 1, cardId: Number(row.id),
+            channelId, serialNumber: Number(row.serial_number), star, sourceType: 'card_sell',
+            sourceId: requestId, reason: 'card_sell_delete'
           });
         }
-        return events;
-      }));
-      return result.changes;
-    });
-  }
-
-  async sellCardsAtomic(userId: string, actions: { channelId: string; star: number; count: number; baseValue: number }[]): Promise<number> {
-    return this.getDb().transaction(async (tx) => {
-      let total = 0;
-      for (const action of actions) {
-        const rows = await tx.all<{
-          id: number;
-          channel_id: string;
-          serial_number: number;
-          star: number;
-          border_item_id: number | null;
-          name_effect_item_id: number | null;
-        }>(
-          `SELECT uc.id, uc.channel_id, uc.serial_number, COALESCE(uc.star, 0) AS star,
-                  uc.border_item_id, uc.name_effect_item_id
-            FROM user_cards uc
-            WHERE uc.user_id = ? AND uc.channel_id = ? AND COALESCE(uc.star, 0) = ?
-              AND COALESCE(uc.is_locked, 0) = 0
-              AND uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL
-              AND NOT EXISTS (SELECT 1 FROM market_listings ml WHERE ml.user_card_id = uc.id AND ml.status = 'PENDING')
-            ORDER BY uc.id ASC
-            LIMIT ?
-            FOR UPDATE`,
-          userId, action.channelId, action.star, action.count
-        );
-        if (rows.length < action.count) throw new Error('CARD_SHORTAGE');
-        for (const row of rows) total += Math.round(action.baseValue * (1 + (row.star || 0) * 0.8));
-        const placeholders = rows.map(() => '?').join(',');
-        await tx.run(`DELETE FROM user_cards WHERE id IN (${placeholders})`, rows.map((r) => r.id));
-        await recordMysqlAssetEvents(tx, rows.flatMap((row) => {
-          const events: any[] = [{
-            userId,
-            assetType: 'card',
-            action: 'delete',
-            quantity: 1,
-            sourceType: 'card_sell',
-            sourceId: row.id,
-            reason: 'card_sell_delete',
-            description: '보유 카드 판매 삭제',
-            cardId: Number(row.id),
-            channelId: row.channel_id,
-            serialNumber: Number(row.serial_number),
-            star: Number(row.star || 0),
-            metadata: { base_value: action.baseValue }
-          }];
-          for (const itemId of [row.border_item_id, row.name_effect_item_id]) {
-            if (!itemId) continue;
-            events.push({
-              userId,
-              assetType: 'cosmetic',
-              action: 'delete',
-              quantity: 1,
-              sourceType: 'card_sell',
-              sourceId: row.id,
-              reason: 'card_sell_equipped_cosmetic_delete',
-              description: '카드 판매로 장착 코스메틱 제거',
-              cardId: Number(row.id),
-              channelId: row.channel_id,
-              itemId: Number(itemId)
-            });
-          }
-          return events;
-        }));
+        earned += rows.length;
       }
-      if (total > 0) {
-        await tx.run('UPDATE users SET point = point + ? WHERE id = ?', total, userId);
-        await recordMysqlPointLedger(tx, {
-          userId,
-          amount: total,
-          sourceType: 'card_sell',
-          reason: 'card_sell',
-          description: '보유 카드 판매 보상',
-          metadata: { actions }
-        });
-      }
-      return total;
+      const result = fragmentReward(user.ticket_fragments, earned);
+      await tx.run('UPDATE users SET ticket_fragments = ?, bonus_free_draw_tickets = bonus_free_draw_tickets + ? WHERE id = ?', result.ticket_fragments, result.tickets_granted, userId);
+      await tx.run(`INSERT INTO card_sale_receipts (user_id, request_id, fingerprint, fragments_earned, ticket_fragments, tickets_granted)
+              VALUES (?, ?, ?, ?, ?, ?)`, userId, requestId, fingerprint, earned, result.ticket_fragments, result.tickets_granted);
+      return result;
     });
   }
 }

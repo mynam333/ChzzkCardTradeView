@@ -3,7 +3,6 @@ import { fuzzySearch } from './search';
 export interface InventoryStreamer {
   channel_id?: string;
   name?: string;
-  base_value?: number;
   is_active?: boolean;
 }
 
@@ -15,6 +14,8 @@ export interface InventoryCard {
   favorite_order?: number | null;
   is_hidden?: boolean;
   is_locked?: boolean;
+  border_item_id?: number | null;
+  name_effect_item_id?: number | null;
   border?: unknown | null;
   name_effect?: unknown | null;
   streamer?: InventoryStreamer | null;
@@ -34,8 +35,6 @@ export interface InventoryGroup<Card extends InventoryCard = InventoryCard> {
   originalIndex: number;
   lockedCount: number;
   hiddenCount: number;
-  pendingMarketCount: number;
-  reservedCount: number;
   availableCards: Card[];
   availableCount: number;
 }
@@ -45,18 +44,11 @@ export type InventorySort =
   | 'name-desc'
   | 'acquired-desc'
   | 'acquired-asc'
-  | 'value-desc'
-  | 'value-asc'
   | 'star-desc'
   | 'star-asc'
   | 'count-desc';
 
 export type InventoryLiveFilter = 'all' | 'live' | 'offline';
-
-export interface InventoryModelOptions {
-  pendingCardIds?: Iterable<number>;
-  reservedByGroup?: Readonly<Record<string, number>>;
-}
 
 export interface FilterInventoryGroupsOptions {
   query?: string;
@@ -78,11 +70,6 @@ export interface InventoryModel<Card extends InventoryCard = InventoryCard> {
   getBulkSellQuantities: (keys: Iterable<string>) => Record<string, number>;
 }
 
-interface ChannelStarAvailability {
-  total: number;
-  unavailableCardIds: Set<number>;
-}
-
 const COSMETIC_KEY_PREFIX = 'card:';
 
 const normalizedStar = (star: number | null | undefined) => star ?? 0;
@@ -102,15 +89,12 @@ export const parseInventoryCardKey = (key: string) => {
 };
 
 export const hasEquippedInventoryCosmetic = (card?: InventoryCard | null) =>
-  Boolean(card?.border || card?.name_effect);
+  Boolean(card?.border || card?.name_effect || card?.border_item_id || card?.name_effect_item_id);
 
 export const getInventoryGroupKey = (card: InventoryCard) =>
   hasEquippedInventoryCosmetic(card)
     ? inventorySingleCardKey(card.id)
     : inventoryCardKey(card.channel_id, normalizedStar(card.star));
-
-const safeReservationCount = (value: unknown) =>
-  Math.max(0, Math.floor(Number(value) || 0));
 
 const buildCardComparator = <Card extends InventoryCard>(sortBy: InventorySort) => (a: Card, b: Card) => {
   const favA = a.favorite_order ?? Number.POSITIVE_INFINITY;
@@ -119,8 +103,6 @@ const buildCardComparator = <Card extends InventoryCard>(sortBy: InventorySort) 
 
   const nameA = a.streamer?.name || '';
   const nameB = b.streamer?.name || '';
-  const valueA = a.streamer?.base_value || 0;
-  const valueB = b.streamer?.base_value || 0;
   const starA = normalizedStar(a.star);
   const starB = normalizedStar(b.star);
   const timeA = new Date(a.acquired_at || 0).getTime();
@@ -136,10 +118,6 @@ const buildCardComparator = <Card extends InventoryCard>(sortBy: InventorySort) 
       return nameB.localeCompare(nameA);
     case 'acquired-asc':
       return timeA - timeB || idA - idB;
-    case 'value-desc':
-      return valueB - valueA;
-    case 'value-asc':
-      return valueA - valueB;
     case 'star-desc':
       return starB - starA || byNameAsc;
     case 'star-asc':
@@ -163,33 +141,23 @@ const chooseRepresentative = <Card extends InventoryCard>(cards: Card[], sortBy:
 
 export function buildInventoryModel<Card extends InventoryCard>(
   cards: readonly Card[],
-  options: InventoryModelOptions = {}
 ): InventoryModel<Card> {
-  const pendingCardIds = new Set(options.pendingCardIds || []);
-  const reservedByGroup = options.reservedByGroup || {};
   const groups: InventoryGroup<Card>[] = [];
   const groupsByKey = new Map<string, InventoryGroup<Card>>();
   const cardsById = new Map<number, Card>();
   const groupKeyByCardId = new Map<number, string>();
-  const channelStarAvailability = new Map<string, ChannelStarAvailability>();
+  const availableByChannelStar = new Map<string, number>();
 
   for (const card of cards) {
     const star = normalizedStar(card.star);
     const channelStarKey = inventoryCardKey(card.channel_id, star);
     const key = getInventoryGroupKey(card);
     const kind: InventoryGroupKind = hasEquippedInventoryCosmetic(card) ? 'cosmetic' : 'normal';
-    const pending = pendingCardIds.has(card.id);
 
     cardsById.set(card.id, card);
     groupKeyByCardId.set(card.id, key);
 
-    let availability = channelStarAvailability.get(channelStarKey);
-    if (!availability) {
-      availability = { total: 0, unavailableCardIds: new Set<number>() };
-      channelStarAvailability.set(channelStarKey, availability);
-    }
-    availability.total += 1;
-    if (card.is_locked || pending) availability.unavailableCardIds.add(card.id);
+    if (!card.is_locked) availableByChannelStar.set(channelStarKey, (availableByChannelStar.get(channelStarKey) || 0) + 1);
 
     let group = groupsByKey.get(key);
     if (!group) {
@@ -204,8 +172,6 @@ export function buildInventoryModel<Card extends InventoryCard>(
         originalIndex: groups.length,
         lockedCount: 0,
         hiddenCount: 0,
-        pendingMarketCount: 0,
-        reservedCount: kind === 'normal' ? safeReservationCount(reservedByGroup[channelStarKey]) : 0,
         availableCards: [],
         availableCount: 0
       };
@@ -218,24 +184,13 @@ export function buildInventoryModel<Card extends InventoryCard>(
     group.count += 1;
     if (card.is_locked) group.lockedCount += 1;
     if (card.is_hidden) group.hiddenCount += 1;
-    if (pending) group.pendingMarketCount += 1;
-    if (!card.is_locked && !pending) group.availableCards.push(card);
-  }
-
-  for (const group of groups) {
-    if (group.kind === 'normal' && group.reservedCount > 0) {
-      group.availableCards = group.availableCards.slice(group.reservedCount);
+    if (!card.is_locked) {
+      group.availableCards.push(card);
+      group.availableCount += 1;
     }
-    group.availableCount = group.availableCards.length;
   }
 
-  const getAvailableCount = (channelId: string, star: number) => {
-    const key = inventoryCardKey(channelId, star);
-    const availability = channelStarAvailability.get(key);
-    if (!availability) return 0;
-    const reserved = safeReservationCount(reservedByGroup[key]);
-    return Math.max(0, availability.total - availability.unavailableCardIds.size - reserved);
-  };
+  const getAvailableCount = (channelId: string, star: number) => availableByChannelStar.get(inventoryCardKey(channelId, star)) || 0;
 
   const getGroup = (key: string) => groupsByKey.get(key) || null;
   const getCardByKey = (key: string) => getGroup(key)?.card || null;

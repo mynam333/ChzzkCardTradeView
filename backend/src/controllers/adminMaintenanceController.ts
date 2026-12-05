@@ -45,28 +45,6 @@ const resetAllPoints = async (): Promise<void> => {
   }
 };
 
-// 모든 스트리머 카드 가치를 초기값(팔로워 수)으로 리셋 (시세 이력 초기화와 함께 사용)
-const resetStreamerValuesToFollowers = async (): Promise<void> => {
-  if (getDbMode() === 'SUPABASE') {
-    const client = getSupabaseClient();
-    const { data, error } = await client.from('streamers').select('channel_id, follower_count');
-    if (error) throw error;
-    for (const s of data || []) {
-      const v = (s as any).follower_count || 0;
-      const { error: uErr } = await client.from('streamers')
-        .update({ base_value: v, prev_value: v, updated_at: new Date().toISOString() })
-        .eq('channel_id', (s as any).channel_id);
-      if (uErr) throw uErr;
-    }
-  } else if (getDbMode() === 'MYSQL') {
-    await getMysqlDb().run('UPDATE streamers SET base_value = follower_count, prev_value = follower_count, updated_at = UTC_TIMESTAMP()');
-  } else {
-    getSqliteDb().prepare(
-      "UPDATE streamers SET base_value = follower_count, prev_value = follower_count, updated_at = datetime('now')"
-    ).run();
-  }
-};
-
 const countTable = async (table: string): Promise<number> => {
   if (getDbMode() === 'SUPABASE') {
     const { count } = await getSupabaseClient().from(table).select('*', { count: 'exact', head: true });
@@ -86,7 +64,6 @@ const countTable = async (table: string): Promise<number> => {
 // ============================================================
 const CATEGORIES: { id: string; label: string; description: string; countTables: string[]; run: () => Promise<void> }[] = [
   { id: 'user_cards', label: '유저 보유 카드', description: '모든 유저의 보유 카드를 삭제합니다.', countTables: ['user_cards'], run: () => wipeTable('user_cards') },
-  { id: 'trades', label: '교환(진행/이력)', description: '진행 중·완료된 모든 교환 기록을 삭제합니다.', countTables: ['trades'], run: () => wipeTable('trades') },
   { id: 'coupons', label: '쿠폰·사용기록', description: '발급된 쿠폰과 사용 로그를 삭제합니다.', countTables: ['coupons'], run: async () => { await wipeTable('coupon_logs'); await wipeTable('coupons'); } },
   { id: 'cosmetics', label: '코스메틱 보유/구매', description: '유저 보유 코스메틱·구매 내역을 삭제하고 카드 장착을 해제합니다.', countTables: ['user_cosmetics'], run: async () => { await clearCardCosmeticSlots(); await wipeTable('user_cosmetics'); await wipeTable('shop_purchases', 'user_id'); } },
   { id: 'shop_items', label: '상점 아이템 카탈로그', description: '상점 아이템 전체를 삭제합니다(보유·구매 내역 포함, 카드 장착 해제).', countTables: ['shop_items'], run: async () => { await clearCardCosmeticSlots(); await wipeTable('shop_items'); } },
@@ -94,10 +71,8 @@ const CATEGORIES: { id: string; label: string; description: string; countTables:
   { id: 'push', label: '푸시 구독/예약', description: '웹푸시 구독과 예약 발송 내역을 삭제합니다.', countTables: ['push_subscriptions'], run: async () => { await wipeTable('push_notifications'); await wipeTable('push_subscriptions'); } },
   { id: 'announcements', label: '공지', description: '모든 공지를 삭제합니다.', countTables: ['announcements'], run: () => wipeTable('announcements') },
   { id: 'reports', label: '카드 신고', description: '카드 신고 내역을 삭제합니다.', countTables: ['card_reports'], run: () => wipeTable('card_reports') },
-  { id: 'value_history', label: '시세 이력', description: '시세 이력을 삭제하고, 모든 카드 가치를 초기값(팔로워 수)으로 되돌립니다.', countTables: ['value_history'], run: async () => { await wipeTable('value_history'); await resetStreamerValuesToFollowers(); } },
   { id: 'blocks', label: '유저 차단', description: '모든 유저 차단 관계를 삭제합니다.', countTables: ['user_blocks'], run: () => wipeTable('user_blocks', 'blocker_id') },
   { id: 'points', label: '유저 포인트 초기화', description: '모든 유저의 보유 포인트를 0으로 만듭니다.', countTables: ['users'], run: () => resetAllPoints() },
-  { id: 'market', label: '오픈마켓(매물/이력)', description: '오픈마켓의 모든 판매 중 매물 및 거래 완료/취소 이력을 삭제합니다.', countTables: ['market_listings'], run: () => wipeTable('market_listings') },
   {
     id: 'minigames',
     label: '미니게임 티켓/플레이 기록',

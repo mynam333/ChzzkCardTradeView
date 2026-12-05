@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
     last_free_draw TEXT,                       -- 마지막 무료 뽑기 충전 구간 (ISO String)
     free_draw_tickets INTEGER NOT NULL DEFAULT 0, -- 주기 충전 무료 소환 기회
     bonus_free_draw_tickets INTEGER NOT NULL DEFAULT 0, -- 쿠폰/보상 추가 무료 소환 티켓
+    ticket_fragments INTEGER NOT NULL DEFAULT 0 CHECK (ticket_fragments BETWEEN 0 AND 2),
     banned_until TEXT,                         -- 유저 차단 만료 일시 (ISO String, 기본값: NULL)
     ban_reason TEXT,                           -- 유저 차단 사유 (nullable)
     representative_card_channel_id TEXT,       -- 대표 카드로 지정한 스트리머 채널 ID (nullable)
@@ -20,6 +21,26 @@ CREATE TABLE IF NOT EXISTS users (
     token_expires_at TEXT,                     -- 치지직 access_token 만료 시각 (ISO String)
     last_seen_at TEXT,                         -- 마지막 접속/활동 감지 시각
     created_at TEXT DEFAULT (datetime('now'))  -- 계정 생성 일시
+);
+
+CREATE TABLE IF NOT EXISTS user_image_blinds (
+    user_id TEXT NOT NULL,
+    image_key TEXT NOT NULL,
+    image_url TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(user_id, image_key)
+);
+CREATE INDEX IF NOT EXISTS idx_user_image_blinds_user_created ON user_image_blinds(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS card_sale_receipts (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    fragments_earned INTEGER NOT NULL,
+    ticket_fragments INTEGER NOT NULL,
+    tickets_granted INTEGER NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, request_id)
 );
 
 CREATE TABLE IF NOT EXISTS auth_sessions (
@@ -224,28 +245,6 @@ CREATE INDEX IF NOT EXISTS idx_user_cards_channel_star_visible ON user_cards(cha
 CREATE INDEX IF NOT EXISTS idx_user_cards_user_inventory_order ON user_cards(user_id, favorite_order, id DESC);
 CREATE INDEX IF NOT EXISTS idx_user_cards_user_favorite_max ON user_cards(user_id, favorite_order DESC) WHERE favorite_order IS NOT NULL;
 
-CREATE TABLE IF NOT EXISTS user_asset_rankings (
-    user_id TEXT PRIMARY KEY,
-    username TEXT NOT NULL,
-    avatar_url TEXT,
-    role TEXT DEFAULT 'USER',
-    point INTEGER NOT NULL DEFAULT 0,
-    last_free_draw TEXT,
-    banned_until TEXT,
-    ban_reason TEXT,
-    status_message TEXT,
-    last_seen_at TEXT,
-    created_at TEXT,
-    card_count INTEGER NOT NULL DEFAULT 0,
-    cards_value INTEGER NOT NULL DEFAULT 0,
-    total_asset INTEGER NOT NULL DEFAULT 0,
-    total_rank INTEGER NOT NULL,
-    cards_rank INTEGER NOT NULL,
-    snapshot_at TEXT DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_user_asset_rankings_total ON user_asset_rankings(total_rank, user_id);
-CREATE INDEX IF NOT EXISTS idx_user_asset_rankings_cards ON user_asset_rankings(cards_rank, user_id);
-CREATE INDEX IF NOT EXISTS idx_user_asset_rankings_username ON user_asset_rankings(username);
 
 -- 4. 1:1 교환 제안 테이블
 CREATE TABLE IF NOT EXISTS trades (

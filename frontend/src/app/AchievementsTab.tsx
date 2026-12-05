@@ -374,10 +374,12 @@ export const AchievementsTab: React.FC = () => {
     });
   }, [items, search]);
 
-  const claimReward = async (achievementId: number) => {
+  const claimReward = async (achievementId: number, repeatKey?: string) => {
     setClaimingId(achievementId);
     try {
-      const res = await apiFetch(`/achievements/${achievementId}/claim`, { method: 'POST' });
+      const res = await apiFetch(`/achievements/${achievementId}/claim`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repeat_key: repeatKey })
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         toast(data.message || '업적 보상을 수령하지 못했습니다.', 'error');
@@ -510,7 +512,7 @@ export const AchievementsTab: React.FC = () => {
           </Select>
           <Select value={category} onChange={(value) => setCategory(value as AchievementCategory | 'all')}>
             <option value="all">전체 분류</option>
-            {Object.entries(categoryLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            {Object.entries(categoryLabels).filter(([key]) => !['trade', 'market'].includes(key)).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </Select>
           <Select value={hidden} onChange={(value) => setHidden(value as HiddenFilter)}>
             <option value="all">전체 공개</option>
@@ -541,7 +543,7 @@ export const AchievementsTab: React.FC = () => {
           const claimable = item.status === 'completed';
           const rewards = item.rewards || [];
           return (
-            <article key={item.achievement_id} className={`rounded-2xl border p-4 shadow-sm transition ${claimable ? 'border-emerald-400/40 bg-emerald-400/5' : 'border-border bg-card'}`}>
+            <article key={item.achievement_id + ':' + (item.repeat_key || '')} className={`rounded-2xl border p-4 shadow-sm transition ${claimable ? 'border-emerald-400/40 bg-emerald-400/5' : 'border-border bg-card'}`}>
               <div className="flex items-start gap-3">
                 <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border ${masked ? 'border-muted bg-secondary text-muted-foreground' : 'border-primary/15 bg-primary/10 text-primary'}`}>
                   <AchievementIcon item={item} />
@@ -556,7 +558,7 @@ export const AchievementsTab: React.FC = () => {
                     </span>
                     {item.is_hidden && <Lock className="h-3.5 w-3.5 text-muted-foreground" />}
                   </div>
-                  <h3 className="mt-2 truncate text-sm font-black">{item.name}</h3>
+                  <h3 className="mt-2 truncate text-sm font-black">{item.name}{item.repeat_key && item.repeat_key !== 'once' ? ' · ' + item.repeat_key : ''}</h3>
                   <p className="mt-1 line-clamp-2 min-h-[2.25rem] text-xs leading-relaxed text-muted-foreground">
                     {item.description || (masked ? '달성 전까지 내용이 공개되지 않습니다.' : '설명 없음')}
                   </p>
@@ -583,7 +585,7 @@ export const AchievementsTab: React.FC = () => {
                 </div>
                 {claimable && (
                   <button
-                    onClick={() => claimReward(item.achievement_id)}
+                    onClick={() => claimReward(item.achievement_id, item.repeat_key)}
                     disabled={claimingId === item.achievement_id}
                     className="flex shrink-0 items-center gap-1 rounded-lg bg-emerald-500 px-3 py-2 text-[10px] font-black text-white hover:bg-emerald-600 disabled:opacity-50"
                   >

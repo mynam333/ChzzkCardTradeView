@@ -1,232 +1,145 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import postgres from 'postgres';
-import type { Streamer } from '../repositories/interfaces';
+import mysql from 'mysql2/promise';
+import { MysqlDb } from '../services/mysqlDb';
 import { PostgresDb } from '../services/postgresDb';
+import { MysqlUserCardRepository } from '../repositories/mysql/userCard.repository';
 
-const mocks = vi.hoisted(() => ({
-  db: null as PostgresDb | null,
-  unsafe: vi.fn(),
-  decodedJsonArrays: [] as unknown[][]
-}));
-
+const state = vi.hoisted(() => ({ db: null as PostgresDb | MysqlDb | null, dialect: 'postgres' }));
 vi.mock('../services/db', () => ({
-  getDbMode: () => 'MYSQL',
-  getMysqlDb: () => mocks.db,
-  getSqlDialect: () => 'postgres',
-  getSqliteDb: vi.fn(),
-  getSupabaseClient: vi.fn()
+  getDbMode: () => 'MYSQL', getSqlDialect: () => state.dialect, getMysqlDb: () => state.db
 }));
-
 import { settleStreamerCardDeletion } from '../services/cardDeletionSettlement';
 
-const postgresTypeProbe = postgres({ max: 1 });
-const serializePostgresJson = (postgresTypeProbe.options as any).serializers[3802] as
-  (value: unknown) => string;
-
-const scalarSenderOffer = JSON.parse(serializePostgresJson(JSON.stringify({
-  cards: [{ channel_id: 'channel-delete' }],
-  point: 0
-}))) as string;
-
-const pgRows = <T>(rows: T[] = [], count = rows.length) => Object.assign(rows, { count });
-
-const targetStreamer: Streamer = {
-  channel_id: 'channel-delete',
-  name: '삭제 대상',
-  logo_url: null,
-  custom_image_url: null,
-  custom_images: [],
-  is_image_banned: false,
-  follower_count: 0,
-  activity_score: 0,
-  base_value: 120,
-  is_active: false,
-  lifecycle_id: 'lifecycle-delete'
-};
-
-const normalizesPostgresTradeOffer = (sql: string, column: 'sender_offer' | 'receiver_offer') => {
-  const escapedColumn = column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(
-    `CASE\\s+WHEN\\s+jsonb_typeof\\(\\s*${escapedColumn}\\s*\\)\\s*=\\s*'string'` +
-      `\\s+THEN\\s*\\(\\s*${escapedColumn}\\s*#>>\\s*'\\{\\}'\\s*\\)\\s*::\\s*jsonb` +
-      `\\s+ELSE\\s+${escapedColumn}\\s+END`,
-    'i'
-  ).test(sql);
-};
-
-const serializeServerInferredJsonbParams = (sql: string, params: unknown[]) =>
-  params.map((value, index) => {
-    const placeholder = `\\$${index + 1}`;
-    const directlyCastToJsonb = new RegExp(`${placeholder}\\s*::\\s*jsonb\\b`, 'i').test(sql);
-    return directlyCastToJsonb ? serializePostgresJson(value) : value;
+// Point this at a disposable local PostgreSQL database to exercise the wire driver and RPCs.
+const fixture = process.env.LITE_ECONOMY_TEST_POSTGRES;
+describe.skipIf(!fixture)('PostgreSQL Lite economy, direct adapter and RPC', () => {
+  const schema = 'lite_economy_' + randomUUID().replace(/-/g,'');
+  let admin: ReturnType<typeof postgres>;
+  let client: ReturnType<typeof postgres>;
+  const cards = new MysqlUserCardRepository();
+  beforeAll(async () => {
+    if (!['localhost','127.0.0.1','[::1]'].includes(new URL(fixture!).hostname)) throw new Error('Local fixture required');
+    admin = postgres(fixture!, {max:1,onnotice:()=>{}});
+    await admin.unsafe(`CREATE SCHEMA ${schema}`);
+    client = postgres(fixture!, { max:10, connection:{search_path:schema+',public'},onnotice:()=>{} });
+    await client.unsafe(fs.readFileSync(path.join(__dirname,'../../../init-db-postgres.sql'),'utf8'));
+    state.db = new PostgresDb(client);
+    await client.unsafe("INSERT INTO users(id,username,ticket_fragments) VALUES ('holder','holder',2),('channel','channel',0)");
+    await client.unsafe("INSERT INTO streamers(channel_id,name) VALUES ('channel','channel')");
+    await client.unsafe("INSERT INTO user_cards(user_id,channel_id,serial_number,star) SELECT 'holder','channel',i,0 FROM generate_series(1,12)i");
   });
-
-const decodeStructuredJsonInput = (sql: string, params: unknown[]): unknown[] | null => {
-  if (!/jsonb_(?:array_elements_text|to_recordset)\s*\(/i.test(sql)) return null;
-
-  const serializedParams = serializeServerInferredJsonbParams(sql, params);
-  const decoded = JSON.parse(String(serializedParams[0]));
-  if (!Array.isArray(decoded)) {
-    throw Object.assign(new Error('cannot extract elements from a scalar'), { code: '22023' });
-  }
-  mocks.decodedJsonArrays.push(decoded);
-  return decoded;
-};
-
-describe('settleStreamerCardDeletion PostgreSQL JSONB serialization', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.decodedJsonArrays = [];
-
-    const connection: any = {
-      unsafe: mocks.unsafe,
-      begin: async (task: (tx: any) => Promise<unknown>) => task(connection)
-    };
-    mocks.db = new PostgresDb(connection);
-
-    mocks.unsafe.mockImplementation(async (sql: string, params: unknown[] = []) => {
-      const decodedJson = decodeStructuredJsonInput(sql, params);
-      if (/jsonb_array_elements_text\s*\(/i.test(sql)) {
-        return pgRows((decodedJson || []).map((id) => ({ id: String(id) })));
-      }
-
-      if (/^SELECT\s+value\s+FROM\s+system_configs/i.test(sql.trim())) {
-        return pgRows([{ value: '10000' }]);
-      }
-      if (/^SELECT\s+channel_id\s+FROM\s+streamers/i.test(sql.trim())) {
-        return pgRows([{ channel_id: targetStreamer.channel_id }]);
-      }
-      if (/^SELECT\s+channel_id,\s*name,\s*base_value,\s*lifecycle_id\s+FROM\s+streamers/i.test(sql.trim())) {
-        return pgRows([{
-          channel_id: targetStreamer.channel_id,
-          name: targetStreamer.name,
-          base_value: targetStreamer.base_value,
-          lifecycle_id: targetStreamer.lifecycle_id
-        }]);
-      }
-      if (/^SELECT[\s\S]+FROM\s+market_listings\s+ml[\s\S]+FOR\s+UPDATE\s+OF\s+ml/i.test(sql.trim())) {
-        return pgRows([{
-          id: 91,
-          seller_id: 'owner',
-          buyer_id: null,
-          current_bidder_id: 'bidder',
-          user_card_id: 41,
-          channel_id: targetStreamer.channel_id,
-          serial_number: 1,
-          star: 0,
-          price: 1000,
-          status: 'PENDING',
-          listing_type: 'auction',
-          current_bid: 1500,
-          bid_reserved: 1500,
-          fee: 0,
-          settled_amount: 0,
-          created_at: '2026-08-03T00:00:00.000Z',
-          updated_at: '2026-08-03T00:00:00.000Z'
-        }]);
-      }
-      if (/^SELECT[\s\S]+FROM\s+trades\b/i.test(sql.trim())) {
-        if (
-          !normalizesPostgresTradeOffer(sql, 'sender_offer') ||
-          !normalizesPostgresTradeOffer(sql, 'receiver_offer')
-        ) {
-          return pgRows([]);
-        }
-        return pgRows([{
-          id: 73,
-          sender_id: 'trade-sender',
-          receiver_id: 'trade-receiver',
-          // postgres.js parses a JSONB string scalar back into the original JSON text.
-          sender_offer: scalarSenderOffer,
-          receiver_offer: { cards: [], point: 0 },
-          status: 'PENDING'
-        }]);
-      }
-      if (/^SELECT[\s\S]+FROM\s+user_cards\b[\s\S]+FOR\s+UPDATE/i.test(sql.trim())) {
-        return pgRows([{
-          id: 41,
-          user_id: 'owner',
-          channel_id: targetStreamer.channel_id,
-          serial_number: 1,
-          star: 0,
-          border_item_id: null,
-          name_effect_item_id: null
-        }]);
-      }
-      if (/^SELECT[\s\S]+FROM\s+market_bids\s+mb/i.test(sql.trim())) {
-        return pgRows([{ listing_id: 91, user_id: 'bidder', amount: 1500 }]);
-      }
-      if (/^DELETE\s+FROM\s+(?:user_cards|streamers)\b/i.test(sql.trim())) return pgRows([], 1);
-      return pgRows([]);
-    });
-  });
-
   afterAll(async () => {
-    await postgresTypeProbe.end({ timeout: 0 });
+    if (client) await client.end();
+    if (admin) { await admin.unsafe(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); }
   });
-
-  it('reproduces postgres.js JSONB double serialization through the PostgresDb adapter', async () => {
-    const alreadyStringified = JSON.stringify(['owner']);
-
-    expect(JSON.parse(serializePostgresJson(alreadyStringified))).toBe(alreadyStringified);
-    await expect(mocks.db!.all(
-      'SELECT jsonb_array_elements_text(?::jsonb) AS id',
-      alreadyStringified
-    )).rejects.toMatchObject({
-      code: '22023',
-      message: 'cannot extract elements from a scalar'
-    });
-    const fixedRows = await mocks.db!.all(
-      'SELECT jsonb_array_elements_text(CAST(? AS TEXT)::jsonb) AS id',
-      alreadyStringified
-    );
-    expect([...fixedRows]).toEqual([{ id: 'owner' }]);
+  it('serializes simultaneous replay, independent sales, upgrade and deletion with a stale draw', async () => {
+    const item = [{channelId:'channel',star:0,count:2}];
+    const [a,b] = await Promise.all([cards.sellCardsAtomic('holder','same',item),cards.sellCardsAtomic('holder','same',item)]);
+    expect(a).toEqual(b);
+    expect(a).toEqual({fragments_earned:2,ticket_fragments:1,tickets_granted:1});
+    await expect(cards.sellCardsAtomic('holder','same',[{...item[0],count:1}])).rejects.toThrow('REQUEST_ID_CONFLICT');
+    await Promise.all([cards.sellCardsAtomic('holder','a',item),cards.sellCardsAtomic('holder','b',item)]);
+    const upgraded = await cards.fuse('holder','channel',0,[{star:0,count:1}]);
+    expect(upgraded.ok).toBe(true);
+    const [streamer] = await client.unsafe("SELECT * FROM streamers WHERE channel_id='channel'");
+    const settle = () => settleStreamerCardDeletion(streamer as any,{preventReregistration:true,blockedBy:'channel'});
+    const results = await Promise.all([settle(),settle()]);
+    expect(results.map(r=>r.total_fragments_earned).sort()).toEqual([0,6]);
+    expect(await client.unsafe("SELECT ticket_fragments, bonus_free_draw_tickets FROM users WHERE id='holder'"))
+      .toEqual([{ ticket_fragments:2,bonus_free_draw_tickets:4 }]);
+    expect((await cards.drawAtomic('holder','channel',10,new Date().toISOString(),null,1,24)).reason).toBe('CHANNEL_NOT_FOUND');
+    expect(await cards.sellCardsAtomic('holder','same',item)).toEqual(a);
+    const [stale] = await client.unsafe("SELECT reason FROM draw_card_atomic('holder','channel',10,now(),now())");
+    expect(stale.reason).toBe('CHANNEL_NOT_FOUND');
   });
-
-  it('casts structured inputs through TEXT and normalizes legacy scalar trade offers', async () => {
-    await expect(settleStreamerCardDeletion(targetStreamer)).resolves.toMatchObject({
-      cards_removed: 1,
-      cancelled_trades: 1,
-      cancelled_listings: 1,
-      refunded_market_bid_points: 1500,
-      total_free_draw_tickets_granted: 1,
-      cancelled_trade_participant_ids: ['trade-sender', 'trade-receiver']
-    });
-
-    const tradeSelectCall = mocks.unsafe.mock.calls.find(([sql]) =>
-      /^SELECT[\s\S]+FROM\s+trades\b/i.test(String(sql).trim())
-    );
-    expect(tradeSelectCall).toBeDefined();
-    expect(normalizesPostgresTradeOffer(String(tradeSelectCall![0]), 'sender_offer')).toBe(true);
-    expect(normalizesPostgresTradeOffer(String(tradeSelectCall![0]), 'receiver_offer')).toBe(true);
-
-    const tradeUpdateCall = mocks.unsafe.mock.calls.find(([sql]) =>
-      /^UPDATE\s+trades\b/i.test(String(sql).trim())
-    );
-    expect(tradeUpdateCall).toBeDefined();
-    expect(String(tradeUpdateCall![0])).toMatch(/WHERE\s+id\s+IN\s*\(\s*\$1\s*\)/i);
-    expect(String(tradeUpdateCall![0])).not.toMatch(/jsonb_typeof|sender_offer|receiver_offer|@>/i);
-    expect(tradeUpdateCall![1]).toEqual([73]);
-
-    const structuredJsonCalls = mocks.unsafe.mock.calls.filter(([sql]) =>
-      /jsonb_(?:array_elements_text|to_recordset)\s*\(/i.test(String(sql))
-    );
-    expect(structuredJsonCalls).toHaveLength(8);
-    for (const [sql] of structuredJsonCalls) {
-      expect(String(sql)).toMatch(/CAST\(\s*\$\d+\s+AS\s+TEXT\s*\)\s*::\s*jsonb/i);
-      expect(String(sql)).not.toMatch(/\$\d+\s*::\s*jsonb/i);
+  it('draws with reset tickets, bonus tickets and points through the RPC, and applies fuse cosmetics', async () => {
+    await client.unsafe("INSERT INTO users(id,username,point,free_draw_tickets,bonus_free_draw_tickets,last_free_draw) VALUES ('rpc','rpc',80,1,1,'2099-01-01')");
+    await client.unsafe("INSERT INTO streamers(channel_id,name) VALUES ('rpc','rpc')");
+    const sources = [];
+    for (let i=0; i<3; i++) {
+      const [row] = await client.unsafe("SELECT * FROM draw_card_atomic('rpc','rpc',10,now(),now())");
+      expect(row.ok).toBe(true);
+      sources.push(row.free_draw_source);
     }
+    expect(sources).toEqual(['reset','bonus','point']);
+    const [item] = await client.unsafe("INSERT INTO shop_items(type,name,price) VALUES ('border','frame',0) RETURNING id");
+    await client.unsafe("UPDATE user_cards SET border_item_id=$1 WHERE user_id='rpc' AND serial_number=1",[item.id]);
+    await client.unsafe("UPDATE user_cards SET is_locked=TRUE WHERE user_id='rpc' AND serial_number=3");
+    const [fused] = await client.unsafe(
+      "SELECT fuse_card_atomic_v2('rpc','rpc',0,CAST($1 AS TEXT)::jsonb) AS reason", [JSON.stringify([{star:0,count:1}])]
+    );
+    expect(fused.reason).toBe('OK');
+    expect(await client.unsafe("SELECT serial_number,star FROM user_cards WHERE user_id='rpc' ORDER BY serial_number"))
+      .toEqual([{serial_number:1,star:1},{serial_number:3,star:0}]);
+    expect(await client.unsafe("SELECT quantity FROM user_cosmetics WHERE user_id='rpc'")).toEqual([{quantity:1}]);
+    expect(Number((await client.unsafe("SELECT point FROM users WHERE id='rpc'"))[0].point)).toBe(70);
+  });
+  it('conserves fragment value when draw, sale, fuse and removal target the same cards', async () => {
+    await client.unsafe("INSERT INTO users(id,username) VALUES ('racer','racer')");
+    await client.unsafe("INSERT INTO streamers(channel_id,name) VALUES ('race','race')");
+    await client.unsafe("INSERT INTO user_cards(user_id,channel_id,serial_number,star) SELECT 'racer','race',i,0 FROM generate_series(1,10)i");
+    const [snapshot] = await client.unsafe("SELECT * FROM streamers WHERE channel_id='race'");
+    const [draw, sale, fuse, deletion] = await Promise.allSettled([
+      cards.drawAtomic('racer','race',1000,new Date().toISOString(),null,1,24),
+      cards.sellCardsAtomic('racer','race-sale',[{ channelId:'race',star:0,count:3 }]),
+      cards.fuse('racer','race',0),
+      settleStreamerCardDeletion(snapshot as any)
+    ] as const);
+    if (deletion.status === 'rejected') throw deletion.reason;
+    if (draw.status === 'rejected') throw draw.reason;
+    if (fuse.status === 'rejected') throw fuse.reason;
+    if (sale.status === 'rejected') expect(sale.reason.message).toBe('CARD_SHORTAGE');
+    expect(['OK','NO_TARGET','NO_FODDER']).toContain(fuse.value.reason);
+    expect(['OK','CHANNEL_NOT_FOUND']).toContain(draw.value.reason);
+    const minted = draw.value.ok ? 1 : 0;
+    const sold = sale.status === 'fulfilled' ? sale.value.fragments_earned : 0;
+    expect(sold + deletion.value.total_fragments_earned).toBe(10 + minted);
+    const [balance] = await client.unsafe("SELECT ticket_fragments,bonus_free_draw_tickets,point FROM users WHERE id='racer'");
+    expect(balance.ticket_fragments + 3*balance.bonus_free_draw_tickets).toBe(10 + minted);
+    expect(Number(balance.point)).toBe(0);
+    expect(await client.unsafe("SELECT id FROM user_cards WHERE channel_id='race'")).toHaveLength(0);
+  });
+});
 
-    expect(mocks.decodedJsonArrays).toContainEqual(['bidder', 'owner']);
-    expect(mocks.decodedJsonArrays).toContainEqual([
-      { listing_id: 91, user_id: 'bidder', amount: 1500 }
-    ]);
-    expect(mocks.decodedJsonArrays).toContainEqual([
-      expect.objectContaining({
-        user_id: 'owner',
-        deleted_count: 1,
-        free_draw_tickets: 1
-      })
-    ]);
+const mysqlFixture = process.env.LITE_ECONOMY_TEST_MYSQL;
+describe.skipIf(!mysqlFixture)('MySQL Lite economy', () => {
+  const name = 'lite_economy_' + randomUUID().replace(/-/g, '');
+  let admin: mysql.Connection;
+  let pool: mysql.Pool;
+  beforeAll(async () => {
+    const url = new URL(mysqlFixture!);
+    if (!['localhost','127.0.0.1','[::1]'].includes(url.hostname)) throw new Error('Local fixture required');
+    const options = { host:url.hostname, port:Number(url.port || 3306), user:url.username, password:url.password };
+    admin = await mysql.createConnection({ ...options, multipleStatements:true });
+    await admin.query(`CREATE DATABASE ${name}`);
+    await admin.query(`USE ${name}`);
+    await admin.query(fs.readFileSync(path.join(__dirname,'../../../init-db-mysql.sql'),'utf8'));
+    pool = mysql.createPool({ ...options, database:name });
+    state.db = new MysqlDb(pool);
+    state.dialect = 'mysql';
+    await admin.query("INSERT INTO users(id,username,ticket_fragments) VALUES ('holder','holder',2),('channel','channel',0)");
+    await admin.query("INSERT INTO streamers(channel_id,name,lifecycle_id) VALUES ('channel','channel','life')");
+    await admin.query("INSERT INTO user_cards(user_id,channel_id,serial_number,star) VALUES ('holder','channel',1,0),('holder','channel',2,0),('holder','channel',3,5)");
+  });
+  afterAll(async () => {
+    if(pool) await pool.end();
+    if(admin) { await admin.query(`DROP DATABASE ${name}`); await admin.end(); }
+  });
+  it('applies concurrent sale retries and star-based forced compensation once', async () => {
+    const repo = new MysqlUserCardRepository();
+    const item = [{channelId:'channel',star:0,count:1}];
+    const [a,b] = await Promise.all([repo.sellCardsAtomic('holder','retry',item),repo.sellCardsAtomic('holder','retry',item)]);
+    expect(a).toEqual({fragments_earned:1,tickets_granted:1,ticket_fragments:0});
+    expect(a).toEqual(b);
+    const snapshot = {channel_id:'channel',name:'channel',lifecycle_id:'life'} as any;
+    expect(await settleStreamerCardDeletion(snapshot,{preventReregistration:true,blockedBy:'channel'}))
+      .toMatchObject({cards_removed:2,total_fragments_earned:7,total_free_draw_tickets_granted:2});
+    expect(await repo.sellCardsAtomic('holder','retry',item)).toEqual(a);
+    expect(await state.db!.get("SELECT ticket_fragments,bonus_free_draw_tickets FROM users WHERE id='holder'"))
+      .toEqual({ticket_fragments:1,bonus_free_draw_tickets:3});
   });
 });

@@ -14,10 +14,10 @@ export default function sitemap(): MetadataRoute.Sitemap {
 
   return [
     {
-      // 메인 홈 페이지 - 핫 스트리머 카드 목록
+      // 메인 홈 페이지
       url: `${baseUrl}/`,
       lastModified: now,
-      changeFrequency: 'hourly',   // 실시간 시세 변동으로 자주 변경됨
+      changeFrequency: 'hourly',
       priority: 1.0,
     },
     {
@@ -25,13 +25,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
       url: `${baseUrl}/shop`,
       lastModified: now,
       changeFrequency: 'daily',
-      priority: 0.8,
-    },
-    {
-      // 랭킹 페이지
-      url: `${baseUrl}/ranking`,
-      lastModified: now,
-      changeFrequency: 'hourly',
       priority: 0.8,
     },
     {

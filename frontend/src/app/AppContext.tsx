@@ -22,11 +22,11 @@ import { EasterEggProvider } from './EasterEggProvider';
 import { CheckCircle, AlertTriangle, XCircle, Info, X } from 'lucide-react';
 import type { UserTitle } from '@/lib/types';
 
-export type TabId = 'main' | 'shop' | 'inventory' | 'ranking' | 'achievements' | 'friends' | 'my-info' | 'admin' | 'arcade';
-type ShopSubTabId = 'gacha_shop' | 'market' | 'my_listings' | 'history';
+export type TabId = 'main' | 'shop' | 'inventory' | 'achievements' | 'friends' | 'my-info' | 'admin' | 'arcade';
+type ShopSubTabId = 'gacha_shop';
 
-const VALID_TABS: TabId[] = ['main', 'shop', 'inventory', 'ranking', 'achievements', 'friends', 'my-info', 'admin', 'arcade'];
-const SHOP_SUB_TABS: ShopSubTabId[] = ['gacha_shop', 'market', 'my_listings', 'history'];
+const VALID_TABS: TabId[] = ['main', 'shop', 'inventory', 'achievements', 'friends', 'my-info', 'admin', 'arcade'];
+const SHOP_SUB_TABS: ShopSubTabId[] = ['gacha_shop'];
 const APP_INIT_API_TIMEOUT_MS = 6_000;
 
 const apiFetchWithTimeout = async (
@@ -535,6 +535,7 @@ interface AppContextType {
     lastFreeDraw: string | null;
     freeDrawTickets: number;
     bonusFreeDrawTickets: number;
+    ticketFragments: number;
     freeDrawMaxStack: number;
     representativeCardChannelId: string | null;
     representativeCardStar: number | null;
@@ -573,7 +574,6 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
   const activeTab: TabId = (() => {
     if (pathname.startsWith('/shop')) return 'shop';
     if (pathname.startsWith('/inventory')) return 'inventory';
-    if (pathname.startsWith('/ranking')) return 'ranking';
     if (pathname.startsWith('/achievements')) return 'achievements';
     if (pathname.startsWith('/friends')) return 'friends';
     if (pathname.startsWith('/my-info')) return 'my-info';
@@ -757,7 +757,7 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
       }
     };
 
-    const relayEvent = (name: 'ranking' | 'market' | 'shop') => (event: MessageEvent<string>) => {
+    const relayEvent = (name: 'live' | 'shop') => (event: MessageEvent<string>) => {
       let detail: unknown = null;
       try {
         detail = JSON.parse(event.data);
@@ -767,19 +767,16 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
       window.dispatchEvent(new CustomEvent(`chikapo:${name}-updated`, { detail }));
     };
 
-    const handleRanking = relayEvent('ranking');
-    const handleMarket = relayEvent('market');
+    const handleLive = relayEvent('live');
     const handleShop = relayEvent('shop');
 
     source.addEventListener('maintenance', handleMaintenance as EventListener);
-    source.addEventListener('ranking', handleRanking as EventListener);
-    source.addEventListener('market', handleMarket as EventListener);
+    source.addEventListener('live', handleLive as EventListener);
     source.addEventListener('shop', handleShop as EventListener);
 
     return () => {
       source.removeEventListener('maintenance', handleMaintenance as EventListener);
-      source.removeEventListener('ranking', handleRanking as EventListener);
-      source.removeEventListener('market', handleMarket as EventListener);
+      source.removeEventListener('live', handleLive as EventListener);
       source.removeEventListener('shop', handleShop as EventListener);
       source.close();
     };
@@ -837,6 +834,7 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
           point: data.point,
           lastFreeDraw: data.lastFreeDraw,
           freeDrawTickets: data.freeDrawTickets ?? 0,
+          ticketFragments: data.ticketFragments ?? 0,
           bonusFreeDrawTickets: data.bonusFreeDrawTickets ?? 0,
           freeDrawMaxStack: data.freeDrawMaxStack ?? 1,
           representativeCardChannelId: data.representativeCardChannelId ?? null,
@@ -1113,12 +1111,12 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
                   <div className="absolute h-full w-full animate-ping rounded-[2rem] bg-primary/10 opacity-75 duration-[1800ms]"></div>
                   <div className="absolute h-18 w-18 animate-spin rounded-[1.75rem] border-[3px] border-primary/12 border-t-primary"></div>
                   <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-primary/20 bg-white/90 p-2 shadow-xl shadow-primary/20 dark:bg-card/90">
-                    <img src="/favicon.ico" alt="치카포" className="h-8 w-8 object-contain" />
+                    <img src="/favicon.ico" alt="치카포 Lite" className="h-8 w-8 object-contain" />
                   </div>
                 </div>
                 <div className="text-center space-y-2">
                   <h1 className="cute-loading-logo animate-pulse text-4xl font-black">
-                    치카포
+                    치카포 Lite
                   </h1>
                   <p className="rounded-full border border-primary/15 bg-card/70 px-4 py-1.5 text-[11px] font-bold tracking-wide text-muted-foreground shadow-sm backdrop-blur">
                     치지직 카드 포럼을 불러오는 중입니다...

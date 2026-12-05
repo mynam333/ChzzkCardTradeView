@@ -119,7 +119,7 @@ export const ProfileModal: React.FC<{ userId: string; onClose: () => void; isOwn
       if (nav.share && nav.canShare && nav.canShare({ files: [file] })) {
         await nav.share({
           files: [file],
-          title: `${profile?.username}님의 치카포 프로필`,
+          title: `${profile?.username}님의 치카포 Lite 프로필`,
           text: `${profile?.username}님의 치지직 카드 컬렉션`
         });
         toast('공유를 시작했습니다.', 'success');
@@ -327,7 +327,7 @@ export const ProfileModal: React.FC<{ userId: string; onClose: () => void; isOwn
 
               {/* 워터마크 */}
               <p className="mt-5 text-center text-[8px] font-bold tracking-widest text-zinc-500">
-                치카포 · 치지직 카드 포럼
+                치카포 Lite · 치지직 카드 포럼
               </p>
             </div>
 

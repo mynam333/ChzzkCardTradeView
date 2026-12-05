@@ -11,10 +11,10 @@ export function WebsiteJsonLd() {
   const schema = {
     '@context': 'https://schema.org',
     '@type': 'WebSite',
-    name: '치카포 : 치지직 카드 포럼',
-    alternateName: '치카포',
+    name: '치카포 Lite | 치지직 스트리머 카드 수집',
+    alternateName: '치카포 Lite',
     url: SITE_URL,
-    description: '매일 무료 가챠를 돌려 치지직 최애 스트리머 카드를 수집하고, 실시간 시세 변동에 맞춰 거래하며 나만의 덱을 만들어보세요!',
+    description: '좋아하는 치지직 스트리머 카드를 모으고 꾸며 보세요. 주간 미션과 미니게임으로 보상을 받을 수 있어요.',
     inLanguage: 'ko-KR',
     // 구글 사이트링크 검색창 활성화
     potentialAction: {
@@ -40,9 +40,9 @@ export function WebAppJsonLd() {
   const schema = {
     '@context': 'https://schema.org',
     '@type': 'WebApplication',
-    name: '치카포 : 치지직 카드 포럼',
+    name: '치카포 Lite | 치지직 스트리머 카드 수집',
     url: SITE_URL,
-    description: '치지직 스트리머 카드 수집 및 거래 플랫폼. 매일 무료 가챠, 실시간 시세, 랭킹 시스템을 제공합니다.',
+    description: '치지직 스트리머 카드 수집 서비스. 카드 뽑기, 코스메틱, 미니게임과 주간 미션을 제공합니다.',
     applicationCategory: 'GameApplication',
     operatingSystem: 'Web Browser',
     inLanguage: 'ko-KR',
@@ -57,7 +57,7 @@ export function WebAppJsonLd() {
     screenshot: `${SITE_URL}/og-image.png`,
     author: {
       '@type': 'Organization',
-      name: '치카포',
+      name: '치카포 Lite',
       url: SITE_URL,
     },
   };

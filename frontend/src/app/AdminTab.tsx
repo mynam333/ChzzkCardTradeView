@@ -40,10 +40,6 @@ import type {
   CouponReward,
   CouponRewardType,
   Announcement,
-  AdminTrade,
-  AdminTradeListResponse,
-  TradeOffer,
-  TradeStatus,
   AssetEventAssetType,
   AssetEventLogEntry,
   AssetEventListResponse,
@@ -62,7 +58,7 @@ import { AdminAchievementsTab } from './AdminAchievementsTab';
 import { formatLocalDateTime, formatLocalDateTimeInput, localDateTimeInputToIso, parseAppDate } from '@/lib/time';
 import styles from './AdminTab.module.css';
 
-type AdminSubTab = 'dashboard' | 'insights' | 'users' | 'titles' | 'achievements' | 'coupons' | 'announcements' | 'push' | 'reports' | 'trades' | 'asset-events' | 'streamers' | 'shop' | 'maintenance';
+type AdminSubTab = 'dashboard' | 'insights' | 'users' | 'titles' | 'achievements' | 'coupons' | 'announcements' | 'push' | 'reports' | 'asset-events' | 'streamers' | 'shop' | 'maintenance';
 type PushTargetType = 'default' | 'coupon';
 type InsightsRange = '24h' | '7d' | '30d' | 'all';
 type InsightsGranularity = 'hour' | 'day' | 'month';
@@ -178,7 +174,6 @@ const routeGroupLabel = (routeGroup: string) => {
     main: '메인',
     shop: '상점',
     inventory: '보관함',
-    ranking: '랭킹',
     friends: '친구',
     'my-info': '내 정보',
     admin: '관리자',
@@ -206,7 +201,6 @@ export const AdminTab: React.FC = () => {
     tabParam === 'announcements' ||
     tabParam === 'push' ||
     tabParam === 'reports' ||
-    tabParam === 'trades' ||
     tabParam === 'asset-events' ||
     tabParam === 'streamers' ||
     tabParam === 'shop' ||
@@ -220,7 +214,7 @@ export const AdminTab: React.FC = () => {
     const param = searchParams.get('tab') as AdminSubTab | null;
     if (param && [
       'dashboard', 'insights', 'users', 'titles', 'achievements', 'coupons', 'announcements',
-      'push', 'reports', 'trades', 'asset-events', 'streamers', 'shop', 'maintenance'
+      'push', 'reports', 'asset-events', 'streamers', 'shop', 'maintenance'
     ].includes(param)) {
       setSubTab(param);
     }
@@ -278,8 +272,6 @@ export const AdminTab: React.FC = () => {
   const [minigameRewardsLoadState, setMinigameRewardsLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [drawCost, setDrawCost] = useState('10000');           // 뽑기 1회 비용 (P)
   const [isSavingCost, setIsSavingCost] = useState(false);    // 뽑기 비용 저장 중 여부
-  const [marketListingLimit, setMarketListingLimit] = useState('5');
-  const [isSavingMarketListingLimit, setIsSavingMarketListingLimit] = useState(false);
 
   // 쿠폰
   const [coupons, setCoupons] = useState<Coupon[]>([]);
@@ -315,18 +307,8 @@ export const AdminTab: React.FC = () => {
 
   // 신고/밴
   const [reports, setReports] = useState<AdminReport[]>([]);
-  const [preventReregistrationByReport, setPreventReregistrationByReport] = useState<Record<number, boolean>>({});
   const [banUserId, setBanUserId] = useState('');
   const [banReason, setBanReason] = useState('');
-
-  // 1:1 거래 감사
-  const [adminTrades, setAdminTrades] = useState<AdminTrade[]>([]);
-  const [adminTradesSearch, setAdminTradesSearch] = useState('');
-  const [adminTradesStatus, setAdminTradesStatus] = useState<TradeStatus | 'ALL'>('ALL');
-  const [adminTradesPage, setAdminTradesPage] = useState(1);
-  const [adminTradesTotalPages, setAdminTradesTotalPages] = useState(1);
-  const [adminTradesTotal, setAdminTradesTotal] = useState(0);
-  const [adminTradesLoading, setAdminTradesLoading] = useState(false);
 
   // 자산 감사 기록
   const [assetEvents, setAssetEvents] = useState<AssetEventLogEntry[]>([]);
@@ -382,9 +364,6 @@ export const AdminTab: React.FC = () => {
       fetchReports();
       fetchBannedUsers(1, bannedSearch, bannedSortBy, bannedSortOrder);
     }
-    if (subTab === 'trades') {
-      fetchAdminTrades(adminTradesPage, adminTradesSearch, adminTradesStatus);
-    }
     if (subTab === 'asset-events') {
       fetchAssetEvents(true);
       fetchAssetSuspects();
@@ -399,7 +378,6 @@ export const AdminTab: React.FC = () => {
       fetchMinigameTicketChargeInterval();
       fetchMinigameRewards();
       fetchDrawCost();
-      fetchMarketListingLimit();
     }
     if (subTab === 'push') {
       fetchScheduledPushes();
@@ -416,20 +394,6 @@ export const AdminTab: React.FC = () => {
     if (!isAdmin || subTab !== 'insights') return;
     fetchInsights(insightsRange, insightsGranularity);
   }, [insightsRange, insightsGranularity, subTab, isAdmin]);
-
-  useEffect(() => {
-    if (!isAdmin || subTab !== 'trades') return;
-    const t = setTimeout(() => {
-      setAdminTradesPage(1);
-      fetchAdminTrades(1, adminTradesSearch, adminTradesStatus);
-    }, 300);
-    return () => clearTimeout(t);
-  }, [adminTradesSearch, adminTradesStatus, subTab, isAdmin]);
-
-  useEffect(() => {
-    if (!isAdmin || subTab !== 'trades') return;
-    fetchAdminTrades(adminTradesPage, adminTradesSearch, adminTradesStatus);
-  }, [adminTradesPage]);
 
   useEffect(() => {
     if (!isAdmin || subTab !== 'asset-events') return;
@@ -623,33 +587,6 @@ export const AdminTab: React.FC = () => {
       if (res.ok) setReports(await res.json());
     } catch { /* noop */ }
   };
-  const fetchAdminTrades = async (page = adminTradesPage, keyword = adminTradesSearch, status = adminTradesStatus) => {
-    try {
-      setAdminTradesLoading(true);
-      const params = new URLSearchParams({
-        page: String(page),
-        limit: '30',
-        status
-      });
-      const trimmed = keyword.trim();
-      if (trimmed) params.set('search', trimmed);
-      const res = await apiFetch(`/admin/trades?${params.toString()}`);
-      if (!res.ok) {
-        toast('1:1 거래 내역을 불러오지 못했습니다.');
-        return;
-      }
-      const data = await res.json() as AdminTradeListResponse;
-      setAdminTrades(data.items || []);
-      setAdminTradesTotal(data.total || 0);
-      setAdminTradesTotalPages(data.total_pages || 1);
-      setAdminTradesPage(data.page || page);
-    } catch {
-      toast('서버 통신 에러');
-    } finally {
-      setAdminTradesLoading(false);
-    }
-  };
-
   const fetchAssetEvents = async (reset = true) => {
     if (!reset && !assetEventsNextBeforeId) return;
     try {
@@ -950,41 +887,6 @@ export const AdminTab: React.FC = () => {
         fetchReports();
       } else toast('처리 실패');
     } catch { toast('서버 통신 에러'); }
-  };
-
-  const isSelfDeletionReport = (report: AdminReport) => report.reason.startsWith('[본인 카드 삭제 요청]');
-
-  const handleDeleteStreamerFromReport = async (report: AdminReport) => {
-    const preventReregistration = preventReregistrationByReport[report.id] === true;
-    const extraWarning = preventReregistration
-      ? '\n\n재등록 금지가 함께 적용되어 이후 같은 채널 ID로 카드 등록이 차단됩니다.'
-      : '';
-    if (!window.confirm(`[${report.streamer_name || report.channel_id}] 카드를 삭제하고 보유자에게 보상 지급 후 신고를 처리할까요?${extraWarning}`)) return;
-    try {
-      const res = await apiFetch(`/admin/streamers/${report.channel_id}/delete`, {
-        method: 'POST',
-        body: JSON.stringify({
-          confirmation: report.channel_id,
-          prevent_reregistration: preventReregistration
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        toast(data.message || '카드 삭제 처리에 실패했습니다.', 'error');
-        return;
-      }
-      toast(data.message || '카드 삭제 요청을 처리했습니다.', 'success');
-      fetchReports();
-      setPreventReregistrationByReport((prev) => {
-        const next = { ...prev };
-        delete next[report.id];
-        return next;
-      });
-      fetchCouponStreamers(true);
-      fetchStats();
-    } catch {
-      toast('서버 통신 에러', 'error');
-    }
   };
 
   const handleReportedImageAction = async (report: AdminReport, action: 'reset' | 'ban') => {
@@ -1341,43 +1243,6 @@ export const AdminTab: React.FC = () => {
     }
   };
 
-  const fetchMarketListingLimit = async () => {
-    try {
-      const res = await apiFetch('/admin/config/market-listing-limit');
-      if (res.ok) {
-        const data = await res.json();
-        setMarketListingLimit(String(data.limit ?? '5'));
-      }
-    } catch { /* noop */ }
-  };
-
-  const handleSaveMarketListingLimit = async () => {
-    const limit = Number(marketListingLimit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
-      toast('마켓 등록 한도는 1~100 사이의 정수여야 합니다.', 'error');
-      return;
-    }
-
-    setIsSavingMarketListingLimit(true);
-    try {
-      const res = await apiFetch('/admin/config/market-listing-limit', {
-        method: 'POST',
-        body: JSON.stringify({ limit })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setMarketListingLimit(String(data.limit ?? limit));
-        toast(data.message || '마켓 동시 등록 한도가 변경되었습니다.', 'success');
-      } else {
-        toast(data.message || '설정 저장 실패', 'error');
-      }
-    } catch {
-      toast('서버 통신 에러', 'error');
-    } finally {
-      setIsSavingMarketListingLimit(false);
-    }
-  };
-
   const minifyCss = (css: string): string => {
     // 1. 주석 제거
     let minified = css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -1578,7 +1443,7 @@ export const AdminTab: React.FC = () => {
       });
       const data = await res.json();
       if (res.ok) {
-        toast(data.message || '스트리머 카드를 삭제했습니다.', 'success');
+        toast(`스트리머 카드 삭제 완료 · 티켓 조각 ${Number(data.total_fragments_earned ?? 0).toLocaleString()}개 · 무료 뽑기권 ${Number(data.total_free_draw_tickets_granted ?? 0).toLocaleString()}장 지급`, 'success');
         setDelTarget(null);
         setDelPreventReregistration(false);
         fetchCouponStreamers(true);
@@ -1611,7 +1476,7 @@ export const AdminTab: React.FC = () => {
       });
       const data = await res.json();
       if (res.ok) {
-        toast(data.message || '프로필 이미지 미설정 스트리머를 삭제했습니다.', 'success');
+        toast(`일괄 삭제 완료 · 티켓 조각 ${Number(data.total_fragments_earned ?? 0).toLocaleString()}개 · 무료 뽑기권 ${Number(data.total_free_draw_tickets_granted ?? 0).toLocaleString()}장 지급`, 'success');
         fetchCouponStreamers(true);
         fetchMissingProfileStreamers();
         fetchStats();
@@ -1670,58 +1535,12 @@ export const AdminTab: React.FC = () => {
     }
   };
 
-  const tradeStatusMeta: Record<TradeStatus, { label: string; className: string }> = {
-    PENDING: { label: '대기', className: 'bg-amber-500/10 text-amber-600 border-amber-500/20' },
-    CONFIRMED: { label: '동의됨', className: 'bg-sky-500/10 text-sky-600 border-sky-500/20' },
-    ACCEPTED: { label: '체결', className: 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20' },
-    REJECTED: { label: '거절', className: 'bg-red-500/10 text-red-500 border-red-500/20' },
-    CANCELLED: { label: '취소', className: 'bg-secondary text-muted-foreground border-border' }
-  };
-
-  const summarizeTradeOffer = (offer?: TradeOffer | null): string => {
-    if (!offer) return '없음';
-    const parts: string[] = [];
-    const point = Number(offer.point || 0);
-    if (point > 0) parts.push(`${point.toLocaleString()}P`);
-    const cardTotal = (offer.cards || []).reduce((sum, card) => sum + (Number(card.count) || 0), 0);
-    if (cardTotal > 0) parts.push(`카드 ${cardTotal.toLocaleString()}장`);
-    return parts.length ? parts.join(' · ') : '없음';
-  };
-
-  const renderTradeOfferDetail = (offer?: TradeOffer | null) => {
-    const cards = offer?.cards || [];
-    if (cards.length === 0) return null;
-    return (
-      <div className="mt-1 flex flex-wrap gap-1">
-        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-          offer?.with_cosmetics
-            ? 'border-violet-400/25 bg-violet-400/10 text-violet-600 dark:text-violet-300'
-            : 'border-border bg-secondary/60 text-muted-foreground'
-        }`}>
-          {offer?.with_cosmetics ? '코스메틱 포함' : '코스메틱 제외'}
-        </span>
-        {cards.slice(0, 4).map((card, index) => (
-          <span key={`${card.channel_id}-${card.star ?? 0}-${index}`} className="rounded-full bg-secondary/70 px-2 py-0.5 text-[10px] text-muted-foreground">
-            {card.streamer_name || card.channel_id} {card.star ?? 0}성 x{card.count}
-            {card.cosmetics?.length ? ` · ${card.cosmetics
-              .flatMap((entry) => [entry.border?.name, entry.name_effect?.name])
-              .filter(Boolean)
-              .slice(0, 2)
-              .join(', ')}` : ''}
-          </span>
-        ))}
-        {cards.length > 4 && (
-          <span className="rounded-full bg-secondary/70 px-2 py-0.5 text-[10px] text-muted-foreground">외 {cards.length - 4}종</span>
-        )}
-      </div>
-    );
-  };
-
   const assetTypeLabel: Record<AssetEventAssetType | 'ALL', string> = {
     ALL: '전체 자산',
     card: '카드',
     point: '포인트',
     cosmetic: '코스메틱',
+    fragment: '티켓 조각',
     ticket: '티켓',
     title: '칭호',
     unknown: '기타'
@@ -1752,14 +1571,8 @@ export const AdminTab: React.FC = () => {
     shop_purchase: '상점 구매',
     shop_equip: '코스메틱 장착',
     shop_unequip: '코스메틱 해제',
-    market_listing: '마켓 등록',
-    market_purchase: '마켓 구매',
-    market_sale: '마켓 판매',
-    market_bid: '경매 입찰',
-    market_bid_refund: '입찰 환불',
     card_delete_refund: '카드 삭제 보상',
     admin_streamer_delete: '관리자 카드 삭제',
-    trade: '1:1 거래',
     manual_adjustment: '수동 조정',
     admin_reset: '관리자 초기화',
     unknown: '기타'
@@ -1778,6 +1591,7 @@ export const AdminTab: React.FC = () => {
     if (event.asset_type === 'cosmetic') {
       return event.item_name || (event.item_id ? `아이템 #${event.item_id}` : '코스메틱');
     }
+    if (event.asset_type === 'fragment') return `티켓 조각 ${Number(event.quantity ?? 0).toLocaleString()}개`;
     if (event.asset_type === 'ticket') return `티켓 x${Number(event.quantity || 1).toLocaleString()}`;
     return event.description || event.reason;
   };
@@ -1843,7 +1657,6 @@ export const AdminTab: React.FC = () => {
       label: '안전·경제',
       items: [
         { id: 'reports', label: '신고·밴', icon: AlertTriangle },
-        { id: 'trades', label: '1:1 거래', icon: ArrowRightLeft },
         { id: 'asset-events', label: '자산 기록', icon: Activity }
       ]
     },
@@ -1868,7 +1681,7 @@ export const AdminTab: React.FC = () => {
           <span className={styles.titleIcon}><ShieldAlert aria-hidden="true" /></span>
           <div>
             <p>ADMIN CONSOLE</p>
-            <h2>치카포 관리자 통제 센터</h2>
+            <h2>치카포 Lite 관리자 통제 센터</h2>
           </div>
         </div>
         <span className={styles.activeSection}>
@@ -1918,7 +1731,6 @@ export const AdminTab: React.FC = () => {
               { label: '총 유저 수', value: stats?.user_count, icon: Users, color: 'text-sky-500' },
               { label: '등록 스트리머', value: stats?.streamer_count, icon: Layers, color: 'text-fuchsia-500' },
               { label: '배포된 카드', value: stats?.card_distributed, icon: Layers, color: 'text-emerald-500' },
-              { label: '체결된 교환', value: stats?.completed_trades, icon: ArrowRightLeft, color: 'text-amber-500' },
               { label: '대기 신고', value: stats?.pending_reports, icon: AlertTriangle, color: 'text-red-500' }
             ].map((s) => {
               const Icon = s.icon;
@@ -1948,7 +1760,7 @@ export const AdminTab: React.FC = () => {
                   <h3 className="text-base font-black text-foreground">사이트 인사이트</h3>
                 </div>
                 <p className="mt-2 max-w-2xl text-xs font-bold leading-relaxed text-muted-foreground">
-                  치카포가 직접 기록한 방문 시간대, 페이지 체류 시간, 기기·브라우저 분포, 핵심 기능 이용 흐름을 보여줍니다.
+                  치카포 Lite가 직접 기록한 방문 시간대, 페이지 체류 시간, 기기·브라우저 분포, 핵심 기능 이용 흐름을 보여줍니다.
                    원시 이벤트는 제한된 기간만 보관하고 시간 단위 집계를 별도 테이블에 누적해 운영 DB 부담을 낮춥니다.
                 </p>
               </div>
@@ -2820,27 +2632,7 @@ export const AdminTab: React.FC = () => {
                       {rep.puzzle_excluded ? '퍼즐 제외 완료' : '퍼즐 제외'}
                     </button>
                     <button onClick={() => handleBanUser(rep.reporter_id, '7d', '허위/악성 신고 누적으로 인한 제재')} className="rounded bg-red-500/10 px-2 py-1 text-[10px] text-red-500 hover:bg-red-500/20">신고자 7일 밴</button>
-                    {rep.status === 'pending' && isSelfDeletionReport(rep) ? (
-                      <div className="flex flex-wrap items-center justify-end gap-1.5 rounded-lg border border-red-500/20 bg-red-500/5 px-2 py-1">
-                        <label className="flex cursor-pointer select-none items-center gap-1.5 text-[10px] font-bold text-red-500">
-                          <input
-                            type="checkbox"
-                            checked={preventReregistrationByReport[rep.id] === true}
-                            onChange={(event) => {
-                              const checked = event.target.checked;
-                              setPreventReregistrationByReport((prev) => ({
-                                ...prev,
-                                [rep.id]: checked
-                              }));
-                            }}
-                            className="h-3.5 w-3.5 rounded border-red-300 text-red-500"
-                          />
-                          재등록 금지
-                        </label>
-                        <button onClick={() => handleDeleteStreamerFromReport(rep)} className="rounded bg-red-500 px-2 py-1 text-[10px] font-bold text-white hover:bg-red-600">카드 삭제 처리</button>
-                      </div>
-                    ) : null}
-                    {rep.status === 'pending' && !isSelfDeletionReport(rep) ? (
+                    {rep.status === 'pending' ? (
                       <>
                         <button onClick={() => handleReportedImageAction(rep, 'reset')} className="rounded bg-amber-500/10 px-2 py-1 text-[10px] text-amber-600 hover:bg-amber-500/20">{rep.star || 0}성 이미지 초기화</button>
                         <button onClick={() => handleReportedImageAction(rep, 'ban')} className="rounded bg-red-500/10 px-2 py-1 text-[10px] text-red-500 hover:bg-red-500/20">이미지 차단</button>
@@ -3094,126 +2886,6 @@ export const AdminTab: React.FC = () => {
         </section>
       )}
 
-      {subTab === 'trades' && (
-        <section className="space-y-4">
-          <div className="rounded-2xl border border-border bg-card p-5 shadow-sm space-y-4">
-            <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-              <div>
-                <h3 className="text-sm font-bold flex items-center gap-1.5">
-                  <ArrowRightLeft className="h-4 w-4 text-primary" /> 유저간 1:1 거래 내역
-                </h3>
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  참여 유저 ID 또는 닉네임으로 후보를 먼저 좁힌 뒤 거래 내역을 조회합니다.
-                </p>
-              </div>
-              <button
-                onClick={() => fetchAdminTrades(adminTradesPage, adminTradesSearch, adminTradesStatus)}
-                className="flex items-center justify-center gap-1 rounded-lg bg-secondary px-3 py-2 text-xs font-bold text-muted-foreground hover:text-foreground"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${adminTradesLoading ? 'animate-spin' : ''}`} /> 새로고침
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_160px]">
-              <input
-                type="text"
-                placeholder="참여 유저 ID 또는 닉네임 검색"
-                value={adminTradesSearch}
-                onChange={(e) => setAdminTradesSearch(e.target.value)}
-                className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs"
-              />
-              <select
-                value={adminTradesStatus}
-                onChange={(e) => setAdminTradesStatus(e.target.value as TradeStatus | 'ALL')}
-                className="rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs"
-              >
-                <option value="ALL">전체 상태</option>
-                <option value="PENDING">대기</option>
-                <option value="CONFIRMED">동의됨</option>
-                <option value="ACCEPTED">체결</option>
-                <option value="REJECTED">거절</option>
-                <option value="CANCELLED">취소</option>
-              </select>
-            </div>
-
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <span>총 {adminTradesTotal.toLocaleString()}건</span>
-              <span>페이지당 30건</span>
-            </div>
-
-            <div className="space-y-2">
-              {adminTradesLoading && adminTrades.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">거래 내역을 불러오는 중입니다.</div>
-              ) : adminTrades.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">조건에 맞는 1:1 거래 내역이 없습니다.</div>
-              ) : (
-                adminTrades.map((trade) => {
-                  const status = tradeStatusMeta[trade.status] || tradeStatusMeta.PENDING;
-                  const createdAt = trade.completed_at || trade.updated_at || trade.created_at;
-                  return (
-                    <article key={trade.id} className="rounded-xl border border-border bg-secondary/20 p-4">
-                      <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-black text-foreground">#{trade.id}</span>
-                            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${status.className}`}>{status.label}</span>
-                            <span className="text-[10px] text-muted-foreground">{createdAt ? formatLocalDateTime(createdAt) : '시간 없음'}</span>
-                          </div>
-                          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                            <span className="rounded-lg bg-card px-2 py-1">
-                              <b>{trade.sender_username || '탈퇴/미확인 유저'}</b>
-                              <span className="ml-1 text-[10px] text-muted-foreground">{trade.sender_id}</span>
-                            </span>
-                            <ArrowRightLeft className="h-3.5 w-3.5 text-muted-foreground" />
-                            <span className="rounded-lg bg-card px-2 py-1">
-                              <b>{trade.receiver_username || '탈퇴/미확인 유저'}</b>
-                              <span className="ml-1 text-[10px] text-muted-foreground">{trade.receiver_id}</span>
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
-                        <div className="rounded-lg bg-card/70 p-3">
-                          <p className="text-[10px] font-bold text-muted-foreground">제안자 제공</p>
-                          <p className="mt-1 text-xs font-black text-foreground">{summarizeTradeOffer(trade.sender_offer)}</p>
-                          {renderTradeOfferDetail(trade.sender_offer)}
-                        </div>
-                        <div className="rounded-lg bg-card/70 p-3">
-                          <p className="text-[10px] font-bold text-muted-foreground">상대 제공</p>
-                          <p className="mt-1 text-xs font-black text-foreground">{summarizeTradeOffer(trade.receiver_offer)}</p>
-                          {renderTradeOfferDetail(trade.receiver_offer)}
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })
-              )}
-            </div>
-
-            <div className="flex items-center justify-center gap-2 pt-2">
-              <button
-                disabled={adminTradesPage <= 1 || adminTradesLoading}
-                onClick={() => setAdminTradesPage((prev) => Math.max(1, prev - 1))}
-                className="rounded-lg border border-border px-3 py-1.5 text-xs font-bold disabled:opacity-40"
-              >
-                이전
-              </button>
-              <span className="text-xs text-muted-foreground">
-                {adminTradesPage} / {adminTradesTotalPages}
-              </span>
-              <button
-                disabled={adminTradesPage >= adminTradesTotalPages || adminTradesLoading}
-                onClick={() => setAdminTradesPage((prev) => Math.min(adminTradesTotalPages, prev + 1))}
-                className="rounded-lg border border-border px-3 py-1.5 text-xs font-bold disabled:opacity-40"
-              >
-                다음
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
-
       {subTab === 'asset-events' && (
         <section className="space-y-4">
           <div className="rounded-2xl border border-border bg-card p-5 shadow-sm space-y-4">
@@ -3290,7 +2962,7 @@ export const AdminTab: React.FC = () => {
                               <span>대상: {assetEventActorLabel(event)}</span>
                               {relation && <span>{relation}</span>}
                               {event.source_id && <span>출처 ID: {event.source_id}</span>}
-                              {event.balance_after != null && <span>잔액: {event.balance_after.toLocaleString()}P</span>}
+                              {event.balance_after != null && <span>{event.asset_type === 'fragment' ? `남는 조각 ${event.balance_after}개` : `잔액 ${event.balance_after.toLocaleString()}P`}</span>}
                             </div>
                             {(event.description || event.reason) && (
                               <p className="mt-2 text-[11px] text-muted-foreground">{event.description || event.reason}</p>
@@ -3418,7 +3090,6 @@ export const AdminTab: React.FC = () => {
                     <li>로그는 기능 배포 이후부터 누적되며, 과거 누락분은 기존 거래/포인트 원장과 함께 확인해야 합니다.</li>
                     <li>의심 요약은 자동 후보 추출입니다. 제재 전에는 거래 원장, 신고, 접속 제한 기록, 실제 보유 상태를 교차 확인해야 합니다.</li>
                     <li>동명이인 가능성이 있으므로 닉네임보다 계정 고유 ID와 카드 channel_id를 기준으로 판단해야 합니다.</li>
-                    <li>경매 예약금, 환불, 코스메틱 제외 거래의 반환 이벤트는 정상 흐름에서도 짧은 시간에 여러 건 발생할 수 있습니다.</li>
                   </ul>
                 </div>
               </aside>
@@ -3530,7 +3201,7 @@ export const AdminTab: React.FC = () => {
                     <AlertTriangle className="h-4 w-4" /> 프로필 이미지 미설정 스트리머
                   </h3>
                   <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                    치지직 프로필 이미지가 없는 스트리머는 신규 등록이 차단됩니다. 기존 등록분은 보유자에게 추가 무료 소환 티켓 1장씩 지급한 뒤 한 번에 삭제할 수 있습니다.
+                    치지직 프로필 이미지가 없는 스트리머는 신규 등록이 차단됩니다. 일괄 삭제 시 보유자는 카드 한 장당 별 수 + 1개의 티켓 조각을 받습니다.
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -3601,11 +3272,7 @@ export const AdminTab: React.FC = () => {
 
             {/* 스트리머 카드 삭제(폐기) — 보유자에게 추가 무료 소환 티켓 보상 후 카드/스트리머 제거 */}
             {(() => {
-              const list = filterAdminStreamers(couponStreamers, delSearch)
-                .slice()
-                .sort((a, b) => delSearch.trim()
-                  ? 0
-                  : (b.base_value || 0) - (a.base_value || 0));
+              const list = filterAdminStreamers(couponStreamers, delSearch);
               const PER = 8;
               const totalPages = Math.max(1, Math.ceil(list.length / PER));
               const page = Math.min(delPage, totalPages);
@@ -3614,7 +3281,7 @@ export const AdminTab: React.FC = () => {
                 <div className="rounded-2xl border border-red-500/30 bg-card p-5 shadow-sm">
                   <h3 className="text-sm font-bold flex items-center gap-1.5 text-red-500"><Trash2 className="h-4 w-4" /> 스트리머 카드 삭제(폐기)</h3>
                   <p className="mt-1 mb-3 text-[11px] text-muted-foreground leading-relaxed">
-                    삭제 시 해당 카드를 1장 이상 보유한 모든 유저에게 <b className="text-foreground/80">추가 무료 소환 티켓 1장</b>을 지급한 뒤 카드를 제거하고 스트리머를 폐기합니다. 필요하면 재등록 금지도 함께 적용할 수 있습니다. <b className="text-red-500">되돌릴 수 없습니다.</b>
+                    보유자의 모든 카드를 삭제하고 카드 한 장당 별 수 + 1개의 티켓 조각을 지급합니다. 조각 3개마다 무료 뽑기권 1장이 지급됩니다. 필요하면 재등록도 제한할 수 있습니다.
                   </p>
                   <input
                     type="text"
@@ -3632,7 +3299,7 @@ export const AdminTab: React.FC = () => {
                           <img src={streamerProfileImage(s)} alt={s.name} className="h-9 w-9 rounded object-cover border border-border" />
                           <div className="min-w-0">
                             <p className="text-xs font-bold truncate">{s.name}</p>
-                            <p className="text-[10px] text-muted-foreground truncate">현재 시세 {(s.base_value || 0).toLocaleString()} P · {s.channel_id}</p>
+                            <p className="text-[10px] text-muted-foreground truncate">{s.channel_id}</p>
                           </div>
                         </div>
                         <button onClick={() => setDelTarget(s)} className="shrink-0 rounded bg-red-500/10 px-2.5 py-1 text-[10px] font-bold text-red-500 hover:bg-red-500/20">카드 삭제</button>
@@ -3714,7 +3381,7 @@ export const AdminTab: React.FC = () => {
             <h4 className="text-sm font-black text-foreground mb-2">스트리머 카드 삭제</h4>
             <p className="text-xs text-muted-foreground leading-relaxed">
               <b className="text-foreground">{delTarget.name}</b> 카드를 모든 보유자에게서 삭제합니다.<br />
-              보유자에게는 <b className="text-emerald-500">추가 무료 소환 티켓 1장</b>이 지급됩니다.<br />
+              보유자에게 카드 한 장당 별 수 + 1개의 티켓 조각을 지급하고 조각 3개마다 무료 뽑기권 1장을 지급합니다.<br />
               <b className="text-red-500">이 작업은 되돌릴 수 없습니다.</b>
             </p>
             <label className="mt-4 flex items-start gap-2 rounded-2xl border border-red-500/20 bg-red-500/10 p-3 text-left text-[11px] leading-relaxed text-muted-foreground dark:bg-red-500/10">
@@ -3932,41 +3599,6 @@ export const AdminTab: React.FC = () => {
                 className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-white hover:bg-amber-600 disabled:opacity-50 transition-all shadow-md active:scale-95"
               >
                 {isSavingCost ? '저장 중...' : '설정 저장'}
-              </button>
-            </div>
-          </div>
-
-          {/* 사용자별 마켓 동시 등록 한도 */}
-          <div className="rounded-2xl border border-border bg-card p-5 shadow-sm space-y-3">
-            <h3 className="text-sm font-bold flex items-center gap-1.5">
-              <Layers className="h-4 w-4 text-emerald-500" />
-              마켓 동시 등록 한도
-            </h3>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              사용자 한 명이 동시에 판매 중 상태로 올릴 수 있는 카드 수를 설정합니다. 기본값은 <b>5장</b>이며 1~100장까지 지정할 수 있습니다.<br />
-              한도를 낮춰도 기존 매물은 취소되지 않고, 판매 중인 매물 수가 새 한도보다 적어질 때까지 신규 등록만 제한됩니다.
-            </p>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-              <div className="relative min-w-0">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  step="1"
-                  min="1"
-                  max="100"
-                  value={marketListingLimit}
-                  onChange={(e) => setMarketListingLimit(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 pr-10 text-xs focus:ring-1 focus:ring-emerald-500 focus:outline-none"
-                  placeholder="예: 5"
-                />
-                <span className="absolute right-3 top-2 text-[10px] text-muted-foreground font-bold">장</span>
-              </div>
-              <button
-                onClick={handleSaveMarketListingLimit}
-                disabled={isSavingMarketListingLimit}
-                className="w-full rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-600 disabled:opacity-50 transition-all shadow-md active:scale-95 sm:w-auto"
-              >
-                {isSavingMarketListingLimit ? '저장 중...' : '설정 저장'}
               </button>
             </div>
           </div>

@@ -1,24 +1,7 @@
+import type { CardSaleItem, CardSaleResult } from '../interfaces';
+import { saleFingerprint } from '../../services/cardFragments';
 import { getSupabaseClient } from "../../services/db";
-import { 
-  IUserRepository, 
-  IStreamerRepository, 
-  ICouponRepository, 
-  IReportRepository,
-  IAnnouncementRepository,
-  IUserCardRepository,
-  ITradeRepository,
-  INotificationRepository,
-  ISystemConfigRepository,
-  User,
-  UserRanking,
-  Streamer,
-  StreamerScheduleResult,
-  Coupon,
-  CardReport,
-  Announcement,
-  Trade,
-  AppNotification
-} from '../interfaces';
+import type { IUserCardRepository } from '../interfaces';
 import { STAR_IMAGE_COLUMNS } from "./shared";
 import { formatUploadUrl } from "../../services/imageService";
 
@@ -122,7 +105,6 @@ export class SupabaseUserCardRepository implements IUserCardRepository {
             custom_image_url_3,
             custom_image_url_4,
             custom_image_url_5,
-            base_value,
             follower_count,
             is_active,
             is_image_banned,
@@ -194,7 +176,7 @@ export class SupabaseUserCardRepository implements IUserCardRepository {
           channel_id, name, logo_url, custom_image_url,
           custom_image_url_1, custom_image_url_2, custom_image_url_3,
           custom_image_url_4, custom_image_url_5,
-          base_value, follower_count, is_active, is_image_banned, serial_number
+          follower_count, is_active, is_image_banned, serial_number
         `)
         .in('channel_id', channelIds.slice(offset, offset + streamerBatchSize));
       if (error) throw error;
@@ -264,8 +246,7 @@ export class SupabaseUserCardRepository implements IUserCardRepository {
     userId: string,
     channelId: string,
     star: number,
-    materials: { star: number; count: number }[] = [{ star: 0, count: 1 }],
-    _reservedByStar: Record<string, number> = {}
+    materials: { star: number; count: number }[] = [{ star: 0, count: 1 }]
   ): Promise<{ ok: boolean; reason: string; newStar?: number }> {
     if (star >= 5) return { ok: false, reason: 'MAX_STAR' };
     const normalizedMaterials = materials
@@ -276,31 +257,10 @@ export class SupabaseUserCardRepository implements IUserCardRepository {
     const newStar = star + gain;
     if (newStar > 5) return { ok: false, reason: 'EXCEEDS_MAX_STAR' };
 
-    const isLegacyFuse = normalizedMaterials.length === 1 && normalizedMaterials[0].star === 0 && normalizedMaterials[0].count === 1;
-    if (!isLegacyFuse) {
-      const { data, error } = await this.getClient().rpc('fuse_card_atomic_v2', {
-        p_user_id: userId,
-        p_channel_id: channelId,
-        p_star: star,
-        p_materials: normalizedMaterials
-      });
-      if (error) {
-        console.error('[SupabaseUserCardRepository] fuse_card_atomic_v2 RPC 에러:', error.message);
-        return { ok: false, reason: 'RPC_ERROR' };
-      }
-      const reason = String(data);
-      return { ok: reason === 'OK', reason, newStar: reason === 'OK' ? newStar : undefined };
-    }
-
-    const { data, error } = await this.getClient().rpc('fuse_card_atomic', {
-      p_user_id: userId,
-      p_channel_id: channelId,
-      p_star: star
+    const { data, error } = await this.getClient().rpc('fuse_card_atomic_v2', {
+      p_user_id: userId, p_channel_id: channelId, p_star: star, p_materials: normalizedMaterials
     });
-    if (error) {
-      console.error('[SupabaseUserCardRepository] fuse_card_atomic RPC 에러:', error.message);
-      return { ok: false, reason: 'RPC_ERROR' };
-    }
+    if (error) throw error;
     const reason = String(data);
     return { ok: reason === 'OK', reason, newStar: reason === 'OK' ? newStar : undefined };
   }
@@ -403,28 +363,12 @@ export class SupabaseUserCardRepository implements IUserCardRepository {
     return result;
   }
 
-  async deleteByChannel(channelId: string): Promise<number> {
-    const { error, count } = await this.getClient()
-      .from('user_cards')
-      .delete({ count: 'exact' })
-      .eq('channel_id', channelId);
-    if (error) throw error;
-    return count || 0;
-  }
-
-  async sellCardsAtomic(userId: string, actions: { channelId: string; star: number; count: number; baseValue: number }[]): Promise<number> {
-    const payload = actions.map((a) => ({
-      channel_id: a.channelId,
-      star: a.star,
-      count: a.count,
-      base_value: a.baseValue
-    }));
+  async sellCardsAtomic(userId: string, requestId: string, actions: CardSaleItem[]): Promise<CardSaleResult> {
     const { data, error } = await this.getClient().rpc('sell_cards_atomic', {
-      p_user_id: userId,
-      p_actions: payload
+      p_user_id: userId, p_request_id: requestId, p_fingerprint: saleFingerprint(actions), p_actions: actions
     });
     if (error) throw error;
-    return Number(data) || 0;
+    return data;
   }
 
   async updateVisibility(userId: string, cardId: number, hidden: boolean): Promise<boolean> {
@@ -507,5 +451,3 @@ export class SupabaseUserCardRepository implements IUserCardRepository {
     return !!data;
   }
 }
-
-// 7. Supabase 거래(1:1 교환) 레포지토리

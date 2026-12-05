@@ -8,8 +8,6 @@ import { Megaphone, RefreshCw, Flame, Award, ExternalLink, HelpCircle, ShieldAle
 import { apiFetch } from '@/lib/api';
 import type { Announcement } from '@/lib/types';
 import { formatAnnouncementDate, getAnnouncementPreview } from '@/lib/announcement';
-import { streamerProfileImage } from '@/lib/cosmetics';
-import { useStreamerLiveStatuses } from '@/lib/streamerLiveStatus';
 
 const StreamerRegisterModal = dynamic(
   () => import('./StreamerRegisterModal').then((module) => module.StreamerRegisterModal),
@@ -34,7 +32,6 @@ type LandingStats = {
 
 export const MainTab: React.FC = () => {
   const { user, updatePoints } = useApp();
-  const { isStreamerLive } = useStreamerLiveStatuses(true);
   const [notices, setNotices] = useState<Announcement[]>([]);
   const [activePopups, setActivePopups] = useState<Announcement[]>([]);
   const [announcementBoardOpen, setAnnouncementBoardOpen] = useState(false);
@@ -43,37 +40,12 @@ export const MainTab: React.FC = () => {
   const [mounted, setMounted] = useState(false);
   const fortuneClicksRef = React.useRef<number[]>([]);
 
-  // 치지직 실시간 스트리머 상위 가치 3명 (메인 노출용)
-  const [hotStreamers, setHotStreamers] = useState<any[]>([]);
   const [landingStats, setLandingStats] = useState<LandingStats | null>(null);
 
   useEffect(() => {
     setMounted(true);
     fetchNotices();
-    fetchHotStreamers();
     fetchLandingStats();
-    let refreshTimer: number | null = null;
-    const scheduleHotStreamerRefresh = (event?: Event) => {
-      if (document.visibilityState !== 'visible') return;
-      const detail = (event as CustomEvent<{ scope?: string; affects?: string[] } | null> | undefined)?.detail || null;
-      const affects = new Set(detail?.affects || []);
-      if (detail?.scope === 'users' && !affects.has('streamer_rankings') && !affects.has('streamer_values') && !affects.has('streamer_live')) {
-        return;
-      }
-      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
-      refreshTimer = window.setTimeout(() => fetchHotStreamers(), 500);
-    };
-    window.addEventListener('chikapo:ranking-updated', scheduleHotStreamerRefresh);
-    // 스트림이 끊긴 환경을 위한 느린 fallback입니다.
-    const fallbackMs = typeof EventSource === 'undefined' ? 60_000 : 300_000;
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') fetchHotStreamers();
-    }, fallbackMs);
-    return () => {
-      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
-      window.removeEventListener('chikapo:ranking-updated', scheduleHotStreamerRefresh);
-      clearInterval(timer);
-    };
   }, []);
 
   const fetchNotices = async () => {
@@ -100,19 +72,6 @@ export const MainTab: React.FC = () => {
       setNotices([]);
     } finally {
       setLoading(false);
-    }
-  };
-
-  const fetchHotStreamers = async () => {
-    try {
-      const res = await apiFetch('/streamers/ranking?mode=value&limit=3', { cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } });
-      if (res.ok) {
-        const data: unknown = await res.json();
-        setHotStreamers(Array.isArray(data) ? data : []);
-      }
-    } catch (e) {
-      console.error('핫 스트리머 목록 로드 에러:', e);
-      setHotStreamers([]);
     }
   };
 
@@ -202,7 +161,7 @@ export const MainTab: React.FC = () => {
         <div className="cute-floaty absolute left-8 top-8 h-3 w-3 rounded-full bg-white/85 shadow-[0_0_22px_rgba(255,255,255,0.85)]"></div>
         <div className="cute-floaty absolute right-24 bottom-12 h-4 w-4 rotate-45 rounded-sm bg-white/70 shadow-[0_0_22px_rgba(255,255,255,0.65)]"></div>
         <div className="absolute right-8 top-8 hidden rotate-3 rounded-[1.25rem] border border-white/55 bg-white/30 px-4 py-2 text-[11px] font-black text-white shadow-lg shadow-sky-900/10 backdrop-blur-md md:block">
-          CHIKAPO CARD FORUM
+          CHIKAPO LITE
         </div>
 
         {/* 
@@ -225,8 +184,8 @@ export const MainTab: React.FC = () => {
               </span>
             </h2>
             <p className="mt-4 max-w-xl rounded-[1.35rem] border border-white/55 bg-white/86 px-4 py-3 text-sm font-extrabold leading-relaxed text-[#0b3b66] shadow-[0_10px_24px_rgba(7,89,133,0.14)] backdrop-blur-md dark:border-white/18 dark:bg-sky-950/38 dark:text-white/90">
-              치지직 로그인 하나로 바로 시작! 매일 무료 가챠를 돌리고, 희귀 카드를 모아 랭킹에 도전하세요.<br />
-              스트리머의 인기가 오를수록 내 카드의 가치도 함께 올라갑니다.
+              치지직 로그인 하나로 바로 시작! 무료 뽑기권으로 좋아하는 스트리머의 카드를 모아 보세요.<br />
+              등록된 스트리머는 모두 같은 확률로 나옵니다.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
               <button
@@ -237,10 +196,10 @@ export const MainTab: React.FC = () => {
                 <Flame className="h-3.5 w-3.5 fill-primary text-primary dark:fill-white dark:text-white" /> 매일 무료 가챠
               </button>
               <div className="cute-wiggle-hover flex items-center gap-1.5 rounded-full border border-white/55 bg-white/82 px-4 py-1.5 text-xs font-black text-[#0b4b7a] shadow-sm backdrop-blur-sm dark:border-white/20 dark:bg-white/14 dark:text-white">
-                <Award className="h-3.5 w-3.5 text-primary dark:text-white" /> 컬렉터 랭킹 경쟁
+                <Award className="h-3.5 w-3.5 text-primary dark:text-white" /> 카드 한계돌파
               </div>
               <div className="cute-wiggle-hover flex items-center gap-1.5 rounded-full border border-white/55 bg-white/82 px-4 py-1.5 text-xs font-black text-[#0b4b7a] shadow-sm backdrop-blur-sm dark:border-white/20 dark:bg-white/14 dark:text-white">
-                <RefreshCw className="h-3.5 w-3.5 animate-spin-slow text-primary dark:text-white" /> 인기 반영 시세
+                <RefreshCw className="h-3.5 w-3.5 animate-spin-slow text-primary dark:text-white" /> 티켓 조각 모으기
               </div>
             </div>
           </div>
@@ -253,7 +212,7 @@ export const MainTab: React.FC = () => {
           {user && (
             <div className="flex w-full shrink-0 justify-center pt-2 md:w-auto md:pt-0">
               <StreamerRegisterModal
-                onRegistered={fetchHotStreamers}
+                onRegistered={fetchLandingStats}
                 className="cute-wiggle-hover group inline-flex w-full items-center justify-center gap-3 rounded-[1.75rem] border border-white/70 bg-sky-950/22 px-5 py-4 text-sm font-black text-white shadow-xl shadow-sky-900/10 ring-1 ring-inset ring-white/18 backdrop-blur-md transition-all hover:-translate-y-0.5 hover:border-white hover:bg-sky-950/30 active:scale-95 dark:border-white/45 dark:bg-white/18 dark:ring-white/20 dark:hover:border-white/65 dark:hover:bg-white/28 md:w-auto md:px-7 md:py-6 md:text-base"
               >
                 <span className="flex h-7 w-7 items-center justify-center rounded-2xl bg-white/24 text-white transition group-hover:rotate-90 group-hover:bg-white/34 md:h-8 md:w-8">
@@ -268,10 +227,10 @@ export const MainTab: React.FC = () => {
       </section>
 
       {/* Grid Layout: 실시간 핫 스트리머 & 공지사항 게시판 */}
-      <div className="grid gap-6 md:grid-cols-3">
+      <div className="grid gap-6">
 
         {/* 공지사항 롤링 보드 */}
-        <div data-tour="main-news" className="cute-surface md:col-span-2 rounded-[2rem] p-6">
+        <div data-tour="main-news" className="cute-surface rounded-[2rem] p-6">
           <div className="flex items-center justify-between border-b border-border/60 pb-3">
             <button
               type="button"
@@ -340,42 +299,6 @@ export const MainTab: React.FC = () => {
           </div>
         </div>
 
-        {/* 핫 스트리머 카드 리스트 (시세 리딩) */}
-        <div className="cute-surface flex flex-col rounded-[2rem] p-6">
-          <h3 className="text-base font-bold flex items-center gap-2 border-b border-border/60 pb-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-              <Flame className="h-4.5 w-4.5 fill-current" />
-            </span>
-            실시간 최고 가치 Top 3
-          </h3>
-
-          <div className="mt-4 space-y-3.5 flex-1">
-            {hotStreamers.map((st, index) => (
-              <div key={st.channel_id} className="cute-card-pop flex items-center justify-between rounded-2xl border border-border/50 bg-secondary/35 p-3 hover:border-primary/35 hover:bg-secondary/55">
-                <div className="flex items-center gap-3">
-                  <div className="relative">
-                    <img src={streamerProfileImage(st)} alt={st.name} className="h-10 w-10 rounded-full border border-border bg-card object-cover" />
-                    <span className="absolute -left-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-[10px] font-black text-primary-foreground shadow-sm">
-                      {index + 1}
-                    </span>
-                    {isStreamerLive(st) && (
-                      <span className="absolute -bottom-0.5 -right-0.5 flex items-center justify-center rounded-full bg-red-600 px-1 py-0.5 text-[7px] font-black text-white ring-2 ring-card leading-none">LIVE</span>
-                    )}
-                  </div>
-                  <div>
-                    <h4 className="text-xs font-bold text-foreground">{st.name}</h4>
-                    <p className="text-[10px] text-muted-foreground">{(st.follower_count || 0).toLocaleString()} 팔로워</p>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <span className="text-xs font-black text-primary">{(st.base_value || 0).toLocaleString()} P</span>
-                  <p className="text-[9px] text-muted-foreground">시세 기준</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
       </div>
 
       {/* 공개 서비스 통계 */}
@@ -383,7 +306,7 @@ export const MainTab: React.FC = () => {
         <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="text-[11px] font-black uppercase tracking-[0.16em] text-primary/80">CHIKAPO NOW</p>
-            <h3 className="mt-1 text-lg font-black text-foreground sm:text-xl">치카포는 지금</h3>
+            <h3 className="mt-1 text-lg font-black text-foreground sm:text-xl">치카포 Lite는 지금</h3>
           </div>
           <p className="max-w-md text-xs font-bold leading-relaxed text-muted-foreground sm:text-right">
             수집가들이 함께 쌓아 올린 카드 세계의 현재 기록이에요.
@@ -458,9 +381,9 @@ export const MainTab: React.FC = () => {
           <div className="cute-card-pop rounded-2xl border border-border/50 bg-card p-4 hover:border-primary/40">
             <div className="flex items-center gap-2 mb-2">
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary/10 text-primary font-black text-[11px]">3</span>
-              <h4 className="font-bold text-foreground">시세로 랭킹 정상 노려보기</h4>
+              <h4 className="font-bold text-foreground">카드를 팔고 한 번 더 뽑기</h4>
             </div>
-            <p>보유 카드 총 가치로 치지직의 컬렉터들과 실력을 겨뤄보세요. 최애 스트리머가 인기를 얻을수록 내 카드 가치도 함께 올라가 랭킹이 수직 상승!</p>
+            <p>보관함에서 카드를 시스템에 팔면 한 장당 티켓 조각 1개를 받아요. 조각 3개가 모이면 무료 뽑기권 1장이 됩니다.</p>
           </div>
         </div>
       </section>

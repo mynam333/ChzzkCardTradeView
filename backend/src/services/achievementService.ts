@@ -1,8 +1,8 @@
 import { getDbMode, getMysqlDb, getSqlDialect, getSqliteDb, getSupabaseClient } from './db';
-import { recordMysqlAssetEvent, recordSqliteAssetEvent } from './assetEventLog';
+import { ensureMysqlAssetEventLogReady, recordMysqlAssetEvent, recordSqliteAssetEvent } from './assetEventLog';
 import { recordMysqlPointLedger, recordSqlitePointLedger } from './pointLedger';
 import { createRealtimeNotification } from './notificationDelivery';
-import { toSqlDateTime } from '../repositories/mysql/dateUtils';
+import { parseMysqlDateTimeMs, toSqlDateTime } from '../repositories/mysql/dateUtils';
 import { createAchievementEvaluationQueue } from './achievementEvaluationQueue';
 import { additionalAchievements } from './achievementCatalog';
 import { applyAchievementNameRevision } from './achievementNameRevision';
@@ -28,7 +28,7 @@ export type AchievementRepeatPolicy = 'once' | 'daily' | 'weekly' | 'monthly' | 
 export type AchievementClaimPolicy = 'manual' | 'auto';
 export type AchievementProgressMode = 'incremental' | 'snapshot' | 'composite';
 
-type AchievementCriteria =
+export type AchievementCriteria =
   | { type: 'stat'; metric: string; target: number; operator?: '>=' }
   | { type: 'all'; conditions: Array<{ type: 'stat'; metric: string; target: number; operator?: '>=' }> };
 
@@ -68,6 +68,7 @@ export type Achievement = {
 
 export type UserAchievementView = {
   achievement_id: number;
+  repeat_key?: string;
   code: string | null;
   name: string;
   description: string | null;
@@ -102,7 +103,7 @@ export type AchievementEventInput = {
   evaluate?: boolean;
 };
 
-const allowedCategories: AchievementCategory[] = ['start', 'attendance', 'collection', 'growth', 'economy', 'trade', 'market', 'minigame', 'community', 'streamer', 'event', 'hidden'];
+const allowedCategories: AchievementCategory[] = ['start', 'attendance', 'collection', 'growth', 'economy', 'minigame', 'community', 'streamer', 'event', 'hidden'];
 const allowedTiers: AchievementTier[] = ['bronze', 'silver', 'gold', 'platinum', 'legendary', 'event'];
 const allowedRepeatPolicies: AchievementRepeatPolicy[] = ['once', 'daily', 'weekly', 'monthly', 'seasonal', 'repeatable'];
 const allowedClaimPolicies: AchievementClaimPolicy[] = ['manual', 'auto'];
@@ -130,18 +131,14 @@ const allowedMetrics = new Set([
   'login.max_streak_days',
   'card.acquired.count',
   'card.sold.count',
+  'card.sold.fragments',
+  'card.sold.tickets',
   'card.fused.count',
   'card.star.5.count',
-  'trade.completed.count',
-  'market.listed.count',
-  'market.purchase.count',
-  'market.sale.count',
-  'market.bid.count',
   'minigame.success.count',
   'minigame.success.quiz.count',
   'minigame.success.puzzle.count',
   'minigame.success.match.count',
-  'minigame.success.value_duel.count',
   'minigame.success.crop_detective.count',
   'minigame.success.fan_meeting.count',
   'minigame.success.streamer_catch.count',
@@ -184,20 +181,10 @@ const allowedMetrics = new Set([
   'user.border_cosmetic_count',
   'user.name_effect_cosmetic_count',
   'user.point_balance',
-  'user.total_asset',
   'user.free_draw_ticket_balance',
   'user.bonus_free_draw_ticket_balance',
   'user.minigame_ticket_balance',
   'user.account_age_days',
-  'market.active_listing_count',
-  'market.active_fixed_listing_count',
-  'market.active_auction_listing_count',
-  'market.sold_listing_count',
-  'market.bought_listing_count',
-  'market.distinct_buyer_count',
-  'market.distinct_seller_count',
-  'market.active_bid_count',
-  'market.watch_count',
   'shop.unique_purchase_count',
   'coupon.redeemed_unique_count',
   'community.friend_count'
@@ -212,6 +199,8 @@ const metricConditionText: Record<string, (target: number) => string> = {
   'login.max_streak_days': (target) => `최대 연속 출석 ${target.toLocaleString()}일 달성`,
   'card.acquired.count': (target) => `카드 ${target.toLocaleString()}장 획득`,
   'card.sold.count': (target) => `카드 ${target.toLocaleString()}장 판매`,
+  'card.sold.fragments': (target) => `직접 판매로 티켓 조각 ${target.toLocaleString()}개 획득`,
+  'card.sold.tickets': (target) => `직접 판매로 무료 뽑기권 ${target.toLocaleString()}장 획득`,
   'card.fused.count': (target) => `카드 ${target.toLocaleString()}회 한계돌파`,
   'card.star.5.count': (target) => `5성 카드 ${target.toLocaleString()}장 획득`,
   'trade.completed.count': (target) => `교환 ${target.toLocaleString()}회 완료`,
@@ -559,27 +548,6 @@ const DEFAULT_ACHIEVEMENTS: Array<Omit<Achievement, 'id' | 'created_at' | 'updat
     progress_mode: 'incremental',
     criteria_json: { type: 'stat', metric: 'shop.purchase.count', target: 1 },
     rewards_json: [{ type: 'point', points: 1000 }],
-    created_by: null
-  },
-  {
-    code: 'first_market_purchase',
-    name: '첫 마켓 구매',
-    description: '오픈마켓에서 카드를 처음 구매했습니다.',
-    category: 'market',
-    tier: 'silver',
-    icon: 'ShoppingCart',
-    icon_color: '#0f766e',
-    is_active: true,
-    is_hidden: false,
-    hidden_hint: null,
-    sort_order: 80,
-    starts_at: null,
-    ends_at: null,
-    repeat_policy: 'once',
-    claim_policy: 'manual',
-    progress_mode: 'incremental',
-    criteria_json: { type: 'stat', metric: 'market.purchase.count', target: 1 },
-    rewards_json: [{ type: 'point', points: 3000 }],
     created_by: null
   },
   {
@@ -1132,6 +1100,12 @@ export const validateAchievementPayload = (payload: any): { ok: true; normalized
   };
 };
 
+export const usesRetiredAchievementMetric = (criteria: AchievementCriteria): boolean => {
+  const conditions = criteria.type === 'stat' ? [criteria] : criteria.conditions;
+  return conditions.some(({ metric }) => /^(trade|market|auction|rank|ranking|price)\./.test(metric)
+    || metric === 'user.total_asset' || metric === 'minigame.success.value_duel.count');
+};
+
 export const listAchievements = async (options: { includeInactive?: boolean } = {}): Promise<Achievement[]> => {
   await ensureAchievementTables();
   const now = Date.now();
@@ -1152,12 +1126,12 @@ export const listAchievements = async (options: { includeInactive?: boolean } = 
     }
     rows = data && data.length > 0 ? data : defaultAchievements();
   }
-  const mapped = rows.map(mapAchievementRow);
+  const mapped = rows.map(mapAchievementRow).filter(a => options.includeInactive || !usesRetiredAchievementMetric(a.criteria_json));
   if (!options.includeInactive) achievementCache = { data: mapped, expiresAt: now + ACHIEVEMENT_CACHE_TTL_MS };
   return mapped;
 };
 
-const getUserStats = async (userId: string): Promise<Record<string, number>> => {
+export const getUserStats = async (userId: string): Promise<Record<string, number>> => {
   await ensureAchievementTables();
   if (getDbMode() === 'LOCAL_SQL') {
     const rows = getSqliteDb().prepare('SELECT stat_key, stat_value FROM user_achievement_stats WHERE user_id = ?').all(userId) as any[];
@@ -1173,7 +1147,7 @@ const getUserStats = async (userId: string): Promise<Record<string, number>> => 
   return Object.fromEntries((data || []).map((row: any) => [row.stat_key, Number(row.stat_value || 0)]));
 };
 
-const evaluateCriteria = (criteria: AchievementCriteria, stats: Record<string, number>) => {
+export const evaluateCriteria = (criteria: AchievementCriteria, stats: Record<string, number>) => {
   if (criteria.type === 'stat') {
     const target = Math.max(1, Math.floor(Number(criteria.target || 1)));
     const current = Math.max(0, Math.floor(Number(stats[criteria.metric] || 0)));
@@ -1194,14 +1168,13 @@ const evaluateCriteria = (criteria: AchievementCriteria, stats: Record<string, n
   return { current, rawCurrent: current, target: Math.max(1, target), complete, details };
 };
 
-const activeInWindow = (achievement: Achievement) => {
-  const now = Date.now();
-  if (achievement.starts_at && new Date(achievement.starts_at).getTime() > now) return false;
-  if (achievement.ends_at && new Date(achievement.ends_at).getTime() < now) return false;
+export const activeInWindow = (achievement: Achievement, now = Date.now()) => {
+  if (achievement.starts_at && parseMysqlDateTimeMs(achievement.starts_at) > now) return false;
+  if (achievement.ends_at && parseMysqlDateTimeMs(achievement.ends_at) < now) return false;
   return true;
 };
 
-const getRepeatKey = (achievement: Achievement, date = new Date()) => {
+export const getRepeatKey = (achievement: Achievement, date = new Date()) => {
   if (achievement.repeat_policy === 'once') return 'once';
   const kst = new Date(date.getTime() + 9 * 60 * 60 * 1000);
   const y = kst.getUTCFullYear();
@@ -1313,11 +1286,11 @@ const recordDailyLoginStreak = async (userId: string, occurredAt?: string | Date
   await setAchievementStat(userId, 'login.max_streak_days', maxStreak, metadata);
 };
 
-const expireDailyLoginStreakIfNeeded = async (userId: string) => {
+const expireDailyLoginStreakIfNeeded = async (userId: string, asOf: Date) => {
   const row = await readAchievementStat(userId, 'login.current_streak_days');
   const lastDate = getStatLastDate(row);
   if (!isDateKey(lastDate)) return;
-  const yesterday = offsetDateKey(getKstDateKey(), -1);
+  const yesterday = offsetDateKey(getKstDateKey(asOf), -1);
   if (!yesterday || String(lastDate) >= yesterday) return;
   if (Number(row?.stat_value || 0) <= 0) return;
   await setAchievementStat(userId, 'login.current_streak_days', 0, { last_date: lastDate });
@@ -1361,31 +1334,19 @@ const achievementAndMissionCountsSql = `
       ) claimed_weeks
   ) missions`;
 
-// A sold card can leave the live listings table. Its settlement still identifies the trading partners.
-const sellerMarketStatsSql = `
-  SELECT SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) AS active_listing_count,
-         SUM(CASE WHEN status = 'PENDING' AND COALESCE(listing_type, 'fixed') = 'fixed' THEN 1 ELSE 0 END) AS active_fixed_listing_count,
-         SUM(CASE WHEN status = 'PENDING' AND listing_type = 'auction' THEN 1 ELSE 0 END) AS active_auction_listing_count,
-         SUM(CASE WHEN status = 'SOLD' THEN 1 ELSE 0 END) AS sold_listing_count,
-         COUNT(DISTINCT buyer_id) AS distinct_buyer_count
-    FROM (
-      SELECT status, listing_type, CASE WHEN status = 'SOLD' THEN buyer_id END AS buyer_id FROM market_listings WHERE seller_id = ?
-      UNION ALL
-      SELECT NULL, NULL, buyer_id FROM market_transaction_audit_logs WHERE seller_id = ? AND (event_type = 'sold' OR status = 'SOLD')
-    ) sales`;
+const accountAgeDays = (createdAt: string | Date | undefined, asOf: Date): number => {
+  if (!createdAt) return 0;
+  // SQLite's CURRENT_TIMESTAMP is UTC. MySQL legacy DATETIME strings are stored in KST.
+  const value = typeof createdAt === 'string' && getDbMode() === 'LOCAL_SQL' && !/(Z|[+-]\d{2}:?\d{2})$/i.test(createdAt)
+    ? createdAt.replace(' ', 'T') + 'Z' : createdAt;
+  const ms = parseMysqlDateTimeMs(value);
+  return Number.isFinite(ms) ? Math.max(0, Math.floor((asOf.getTime() - ms) / DAY_MS)) : 0;
+};
 
-const buyerMarketStatsSql = `
-  SELECT SUM(live_listing) AS bought_listing_count, COUNT(DISTINCT seller_id) AS distinct_seller_count
-    FROM (
-      SELECT 1 AS live_listing, seller_id FROM market_listings WHERE buyer_id = ? AND status = 'SOLD'
-      UNION ALL
-      SELECT 0 AS live_listing, seller_id FROM market_transaction_audit_logs WHERE buyer_id = ? AND (event_type = 'sold' OR status = 'SOLD')
-    ) purchases`;
-
-export const recomputeSnapshotStats = async (userId: string): Promise<void> => {
+export const recomputeSnapshotStats = async (userId: string, asOf = new Date()): Promise<void> => {
   await ensureAchievementTables();
   if (!userId) return;
-  await expireDailyLoginStreakIfNeeded(userId).catch(() => undefined);
+  await expireDailyLoginStreakIfNeeded(userId, asOf).catch(() => undefined);
   // 포인트 잔액은 다른 기능 테이블의 상태와 무관한 핵심 조건입니다.
   // 부가 스냅샷 조회 하나가 실패하더라도 포인트 업적 평가는 최신 잔액을 사용해야 합니다.
   await recomputePointBalanceStat(userId);
@@ -1426,17 +1387,6 @@ export const recomputeSnapshotStats = async (userId: string): Promise<void> => {
        WHERE uc.user_id = ? AND uc.quantity > 0
     `).get(userId) as any;
     const achievementStats = db.prepare(achievementAndMissionCountsSql).get(userId, userId) as any;
-    const sellerMarketStats = db.prepare(sellerMarketStatsSql).get(userId, userId) as any;
-    const buyerMarketStats = db.prepare(buyerMarketStatsSql).get(userId, userId) as any;
-    const activeBidStats = db.prepare(`
-      SELECT COUNT(DISTINCT ml.id) AS c
-        FROM market_listings ml
-        JOIN market_bids mb ON mb.listing_id = ml.id
-       WHERE ml.status = 'PENDING'
-         AND ml.listing_type = 'auction'
-         AND mb.bidder_id = ?
-    `).get(userId) as any;
-    const watchStats = db.prepare('SELECT COUNT(*) AS c FROM market_watches WHERE user_id = ?').get(userId) as any;
     const shopStats = db.prepare('SELECT COUNT(*) AS c FROM shop_purchases WHERE user_id = ?').get(userId) as any;
     const couponStats = db.prepare('SELECT COUNT(*) AS c FROM coupon_logs WHERE user_id = ?').get(userId) as any;
     const friendStats = db.prepare('SELECT COUNT(*) AS c FROM friendships WHERE user_a_id = ? OR user_b_id = ?').get(userId, userId) as any;
@@ -1449,22 +1399,9 @@ export const recomputeSnapshotStats = async (userId: string): Promise<void> => {
          AND COALESCE(earned_points, 0) <= 0
          AND COALESCE(ticket_spent_type, 'NONE') <> 'NONE'
     `).get(userId) as any;
-    const assetStats = db.prepare(`
-      SELECT COALESCE(u.point, 0) + ROUND(COALESCE(SUM(
-               CASE WHEN COALESCE(uc.is_hidden, 0) = 0
-                    THEN COALESCE(s.base_value, 0) * (1 + COALESCE(uc.star, 0) * 0.8)
-                    ELSE 0
-                END
-             ), 0)) AS total_asset
-        FROM users u
-        LEFT JOIN user_cards uc ON uc.user_id = u.id
-        LEFT JOIN streamers s ON s.channel_id = uc.channel_id
-       WHERE u.id = ?
-       GROUP BY u.id
-    `).get(userId) as any;
     const user = db.prepare(`
       SELECT point, free_draw_tickets, bonus_free_draw_tickets, representative_card_channel_id, status_message,
-             CAST(MAX(0, julianday('now') - julianday(COALESCE(created_at, datetime('now')))) AS INTEGER) AS account_age_days
+             created_at
         FROM users
        WHERE id = ?
     `).get(userId) as any;
@@ -1499,23 +1436,13 @@ export const recomputeSnapshotStats = async (userId: string): Promise<void> => {
       'user.border_cosmetic_count': Number(cosmeticStats?.border_count || 0),
       'user.name_effect_cosmetic_count': Number(cosmeticStats?.name_effect_count || 0),
       'user.point_balance': Number(user?.point || 0),
-      'user.total_asset': Math.round(Number(assetStats?.total_asset || user?.point || 0)),
       'user.free_draw_ticket_balance': Number(user?.free_draw_tickets || 0) + Number(user?.bonus_free_draw_tickets || 0),
       'user.bonus_free_draw_ticket_balance': Number(user?.bonus_free_draw_tickets || 0),
       'user.minigame_ticket_balance': Number(minigameTicketStats?.c || 0),
-      'user.account_age_days': Number(user?.account_age_days || 0),
+      'user.account_age_days': accountAgeDays(user?.created_at, asOf),
       'minigame.failure.count': Number(minigameFailureStats?.c || 0),
       'profile.representative.set': user?.representative_card_channel_id ? 1 : 0,
       'profile.status_message.set': user?.status_message ? 1 : 0,
-      'market.active_listing_count': Number(sellerMarketStats?.active_listing_count || 0),
-      'market.active_fixed_listing_count': Number(sellerMarketStats?.active_fixed_listing_count || 0),
-      'market.active_auction_listing_count': Number(sellerMarketStats?.active_auction_listing_count || 0),
-      'market.sold_listing_count': Number(sellerMarketStats?.sold_listing_count || 0),
-      'market.bought_listing_count': Number(buyerMarketStats?.bought_listing_count || 0),
-      'market.distinct_buyer_count': Number(sellerMarketStats?.distinct_buyer_count || 0),
-      'market.distinct_seller_count': Number(buyerMarketStats?.distinct_seller_count || 0),
-      'market.active_bid_count': Number(activeBidStats?.c || 0),
-      'market.watch_count': Number(watchStats?.c || 0),
       'shop.unique_purchase_count': Number(shopStats?.c || 0),
       'coupon.redeemed_unique_count': Number(couponStats?.c || 0),
       'community.friend_count': Number(friendStats?.c || 0)
@@ -1565,17 +1492,6 @@ export const recomputeSnapshotStats = async (userId: string): Promise<void> => {
        WHERE uc.user_id = ? AND uc.quantity > 0
     `, userId);
     const achievementStats = await db.get(achievementAndMissionCountsSql, userId, userId);
-    const sellerMarketStats = await db.get(sellerMarketStatsSql, userId, userId);
-    const buyerMarketStats = await db.get(buyerMarketStatsSql, userId, userId);
-    const activeBidStats = await db.get(`
-      SELECT COUNT(DISTINCT ml.id) AS c
-        FROM market_listings ml
-        JOIN market_bids mb ON mb.listing_id = ml.id
-       WHERE ml.status = 'PENDING'
-         AND ml.listing_type = 'auction'
-         AND mb.bidder_id = ?
-    `, userId);
-    const watchStats = await db.get('SELECT COUNT(*) AS c FROM market_watches WHERE user_id = ?', userId);
     const shopStats = await db.get('SELECT COUNT(*) AS c FROM shop_purchases WHERE user_id = ?', userId);
     const couponStats = await db.get('SELECT COUNT(*) AS c FROM coupon_logs WHERE user_id = ?', userId);
     const friendStats = await db.get('SELECT COUNT(*) AS c FROM friendships WHERE user_a_id = ? OR user_b_id = ?', userId, userId);
@@ -1588,22 +1504,9 @@ export const recomputeSnapshotStats = async (userId: string): Promise<void> => {
          AND COALESCE(earned_points, 0) <= 0
          AND COALESCE(ticket_spent_type, 'NONE') <> 'NONE'
     `, userId);
-    const assetStats = await db.get(`
-      SELECT COALESCE(u.point, 0) + ROUND(COALESCE(SUM(
-               CASE WHEN COALESCE(uc.is_hidden, 0) = 0
-                    THEN COALESCE(s.base_value, 0) * (1 + COALESCE(uc.star, 0) * 0.8)
-                    ELSE 0
-                END
-             ), 0)) AS total_asset
-        FROM users u
-        LEFT JOIN user_cards uc ON uc.user_id COLLATE utf8mb4_unicode_ci = u.id COLLATE utf8mb4_unicode_ci
-        LEFT JOIN streamers s ON s.channel_id COLLATE utf8mb4_unicode_ci = uc.channel_id COLLATE utf8mb4_unicode_ci
-       WHERE u.id = ?
-       GROUP BY u.id
-    `, userId);
     const user = await db.get(`
       SELECT point, free_draw_tickets, bonus_free_draw_tickets, representative_card_channel_id, status_message,
-             GREATEST(0, TIMESTAMPDIFF(DAY, COALESCE(created_at, UTC_TIMESTAMP()), UTC_TIMESTAMP())) AS account_age_days
+             created_at
         FROM users
        WHERE id = ?
     `, userId);
@@ -1638,23 +1541,13 @@ export const recomputeSnapshotStats = async (userId: string): Promise<void> => {
       'user.border_cosmetic_count': Number(cosmeticStats?.border_count || 0),
       'user.name_effect_cosmetic_count': Number(cosmeticStats?.name_effect_count || 0),
       'user.point_balance': Number(user?.point || 0),
-      'user.total_asset': Math.round(Number(assetStats?.total_asset || user?.point || 0)),
       'user.free_draw_ticket_balance': Number(user?.free_draw_tickets || 0) + Number(user?.bonus_free_draw_tickets || 0),
       'user.bonus_free_draw_ticket_balance': Number(user?.bonus_free_draw_tickets || 0),
       'user.minigame_ticket_balance': Number(minigameTicketStats?.c || 0),
-      'user.account_age_days': Number(user?.account_age_days || 0),
+      'user.account_age_days': accountAgeDays(user?.created_at, asOf),
       'minigame.failure.count': Number(minigameFailureStats?.c || 0),
       'profile.representative.set': user?.representative_card_channel_id ? 1 : 0,
       'profile.status_message.set': user?.status_message ? 1 : 0,
-      'market.active_listing_count': Number(sellerMarketStats?.active_listing_count || 0),
-      'market.active_fixed_listing_count': Number(sellerMarketStats?.active_fixed_listing_count || 0),
-      'market.active_auction_listing_count': Number(sellerMarketStats?.active_auction_listing_count || 0),
-      'market.sold_listing_count': Number(sellerMarketStats?.sold_listing_count || 0),
-      'market.bought_listing_count': Number(buyerMarketStats?.bought_listing_count || 0),
-      'market.distinct_buyer_count': Number(sellerMarketStats?.distinct_buyer_count || 0),
-      'market.distinct_seller_count': Number(buyerMarketStats?.distinct_seller_count || 0),
-      'market.active_bid_count': Number(activeBidStats?.c || 0),
-      'market.watch_count': Number(watchStats?.c || 0),
       'shop.unique_purchase_count': Number(shopStats?.c || 0),
       'coupon.redeemed_unique_count': Number(couponStats?.c || 0),
       'community.friend_count': Number(friendStats?.c || 0)
@@ -1673,26 +1566,37 @@ export const recomputeSnapshotStats = async (userId: string): Promise<void> => {
   }
 };
 
-export const incrementAchievementStats = async (userId: string, stats: Record<string, number>): Promise<void> => {
-  await ensureAchievementTables();
-  const entries = Object.entries(stats).filter(([key, value]) => allowedMetrics.has(key) && Number.isFinite(Number(value)) && Number(value) !== 0);
-  if (entries.length === 0) return;
-  if (getDbMode() === 'LOCAL_SQL') {
-    const db = getSqliteDb();
-    const stmt = db.prepare(`
+const statIncrements = (stats: Record<string, number>) => Object.entries(stats)
+  .filter(([key, value]) => allowedMetrics.has(key) && Number.isFinite(Number(value)) && Math.trunc(Number(value)) !== 0);
+
+const incrementSqliteStats = (db: ReturnType<typeof getSqliteDb>, userId: string, entries: [string, number][]) => {
+  const stmt = db.prepare(`
       INSERT INTO user_achievement_stats (user_id, stat_key, stat_value, metadata_json, updated_at)
       VALUES (?, ?, ?, '{}', datetime('now'))
       ON CONFLICT(user_id, stat_key) DO UPDATE SET stat_value = stat_value + excluded.stat_value, updated_at = excluded.updated_at
     `);
-    const txn = db.transaction(() => entries.forEach(([key, value]) => stmt.run(userId, key, Math.trunc(Number(value)))));
-    txn();
-  } else if (getDbMode() === 'MYSQL') {
-    const db = getMysqlDb();
-    await db.run(`
+  for (const [key, value] of entries) stmt.run(userId, key, Math.trunc(value));
+};
+
+const incrementSqlStats = async (
+  db: Pick<ReturnType<typeof getMysqlDb>, 'run'>, userId: string, entries: [string, number][]
+) => {
+  await db.run(`
       INSERT INTO user_achievement_stats (user_id, stat_key, stat_value, metadata_json, updated_at)
       VALUES ${entries.map(() => '(?, ?, ?, JSON_OBJECT(), UTC_TIMESTAMP())').join(', ')}
       ON DUPLICATE KEY UPDATE stat_value = stat_value + VALUES(stat_value), updated_at = VALUES(updated_at)
     `, ...entries.flatMap(([key, value]) => [userId, key, Math.trunc(Number(value))]));
+};
+
+export const incrementAchievementStats = async (userId: string, stats: Record<string, number>): Promise<void> => {
+  await ensureAchievementTables();
+  const entries = statIncrements(stats);
+  if (!entries.length) return;
+  if (getDbMode() === 'LOCAL_SQL') {
+    const db = getSqliteDb();
+    db.transaction(() => incrementSqliteStats(db, userId, entries))();
+  } else if (getDbMode() === 'MYSQL') {
+    await incrementSqlStats(getMysqlDb(), userId, entries);
   } else {
     // Supabase deployments should create tables/RPC separately; best-effort read-modify-write avoids blocking core flows.
     const client = getSupabaseClient();
@@ -1851,6 +1755,7 @@ const revokeMysqlReward = async (tx: any, userId: string, achievement: Achieveme
 };
 
 const revokeMysqlRevocableRewards = async (userId: string, achievement: Achievement, repeatKey: string): Promise<boolean> => {
+  await ensureMysqlAssetEventLogReady();
   return getMysqlDb().transaction(async (tx) => {
     const log = await tx.get("SELECT * FROM achievement_grant_logs WHERE user_id = ? AND achievement_id = ? AND repeat_key = ? AND status = 'success' FOR UPDATE", userId, achievement.id, repeatKey);
     if (!log) return false;
@@ -1989,7 +1894,7 @@ const evaluateUserAchievementsOnce = async (userId: string): Promise<void> => {
   } else if (getDbMode() === 'MYSQL') {
     const db = getMysqlDb();
     const nowMysql = toMysqlDateTime(nowIso);
-    const active = achievements.filter(activeInWindow);
+    const active = achievements.filter(item => activeInWindow(item));
     await saveStandardOneTimeProgress(userId, active.filter(isStandardOneTimeAchievement), stats, nowIso);
     for (const achievement of active) {
       if (isStandardOneTimeAchievement(achievement)) continue;
@@ -2155,40 +2060,34 @@ export const recordAchievementEvent = async (input: AchievementEventInput): Prom
   const value = Math.trunc(Number(input.value || 1));
   try {
     let inserted = true;
-    if (getDbMode() === 'LOCAL_SQL') {
-      const result = getSqliteDb().prepare(`
-        INSERT OR IGNORE INTO achievement_events
-          (event_key, user_id, event_type, source_type, source_id, value, metadata_json, occurred_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        input.eventKey,
-        input.userId,
-        input.eventType,
-        input.sourceType || null,
-        input.sourceId == null ? null : String(input.sourceId),
-        value,
-        JSON.stringify(metadata),
-        input.occurredAt || new Date().toISOString()
-      );
-      inserted = result.changes > 0;
-    } else if (getDbMode() === 'MYSQL') {
-      // Bind serialized JSON as text before PostgreSQL casts it to an object.
-      const metadataParam = getSqlDialect() === 'postgres' ? '?::text::jsonb' : '?';
-      const result = await getMysqlDb().run(`
-        INSERT IGNORE INTO achievement_events
-          (event_key, user_id, event_type, source_type, source_id, value, metadata_json, occurred_at)
-        VALUES (?, ?, ?, ?, ?, ?, ${metadataParam}, ?)
-      `,
-        input.eventKey,
-        input.userId,
-        input.eventType,
-        input.sourceType || null,
-        input.sourceId == null ? null : String(input.sourceId),
-        value,
-        JSON.stringify(metadata),
-        toMysqlDateTime(input.occurredAt || new Date()) || toMysqlDateTime(new Date())
-      );
-      inserted = Number(result.changes || result.affectedRows || 0) > 0;
+    const entries = statIncrements(input.stats || {});
+    if (getDbMode() === 'LOCAL_SQL' || getDbMode() === 'MYSQL') {
+      const sqlite = getDbMode() === 'LOCAL_SQL';
+      const metadataParam = !sqlite && getSqlDialect() === 'postgres' ? '?::text::jsonb' : '?';
+      const sql = `${sqlite ? 'INSERT OR IGNORE' : 'INSERT IGNORE'} INTO achievement_events
+        (event_key, user_id, event_type, source_type, source_id, value, metadata_json, occurred_at)
+        VALUES (?, ?, ?, ?, ?, ?, ${metadataParam}, ?)`;
+      const time = input.occurredAt || new Date().toISOString();
+      const args = [input.eventKey, input.userId, input.eventType, input.sourceType || null,
+        input.sourceId == null ? null : String(input.sourceId), value, JSON.stringify(metadata), sqlite ? time : toMysqlDateTime(time)];
+      if (sqlite) {
+        const db = getSqliteDb();
+        const save = () => {
+          const created = db.prepare(sql).run(...args).changes > 0;
+          if (created && entries.length) incrementSqliteStats(db, input.userId, entries);
+          return created;
+        };
+        inserted = entries.length ? db.transaction(save)() : save();
+      } else {
+        const db = getMysqlDb();
+        const save = async (tx: Pick<typeof db, 'run'>) => {
+          const result = await tx.run(sql, ...args);
+          if (!Number(result.changes || result.affectedRows || 0)) return false;
+          if (entries.length) await incrementSqlStats(tx, input.userId, entries);
+          return true;
+        };
+        inserted = entries.length ? await db.transaction(save) : await save(db);
+      }
     } else {
       const { error } = await getSupabaseClient().from('achievement_events').insert({
         event_key: input.eventKey,
@@ -2206,7 +2105,7 @@ export const recordAchievementEvent = async (input: AchievementEventInput): Prom
       }
     }
     if (!inserted) return;
-    if (input.stats) await incrementAchievementStats(input.userId, input.stats);
+    if (getDbMode() === 'SUPABASE' && input.stats) await incrementAchievementStats(input.userId, input.stats);
     if (input.eventType === 'login.daily') await recordDailyLoginStreak(input.userId, input.occurredAt || new Date());
     if (input.evaluate !== false) {
       // Evaluation already recomputes snapshots; doing both doubles the aggregate reads and writes.
@@ -2224,7 +2123,7 @@ export const listUserAchievements = async (
   options: { status?: string; category?: string; hidden?: string; sort?: string; limit?: number } = {}
 ): Promise<{ items: UserAchievementView[]; summary: Record<string, number> }> => {
   await evaluateUserAchievements(userId);
-  const achievements = await enrichAchievementsWithRewardLabels(await listAchievements());
+  const definitions = await listAchievements({ includeInactive: true });
   let rows: any[] = [];
   if (getDbMode() === 'LOCAL_SQL') {
     rows = getSqliteDb().prepare('SELECT * FROM user_achievements WHERE user_id = ?').all(userId) as any[];
@@ -2239,9 +2138,23 @@ export const listUserAchievements = async (
   const stateByAchievementAndRepeatKey = new Map(
     rows.map((row) => [`${Number(row.achievement_id)}:${String(row.repeat_key || 'once')}`, row])
   );
-  const items = achievements.map((achievement) => {
-    const repeatKey = getRepeatKey(achievement);
-    const state = stateByAchievementAndRepeatKey.get(`${achievement.id}:${repeatKey}`) || {};
+  const retainedStates = new Map<number, any[]>();
+  for (const row of rows) {
+    if (!isAchievementWinnerStatus(row.status)) continue;
+    const id = Number(row.achievement_id);
+    if (!retainedStates.has(id)) retainedStates.set(id, []);
+    retainedStates.get(id)!.push(row);
+  }
+  const achievements = await enrichAchievementsWithRewardLabels(definitions.filter(a =>
+    usesRetiredAchievementMetric(a.criteria_json) ? retainedStates.has(a.id) : a.is_active));
+  const instances = achievements.flatMap(achievement => {
+    if (usesRetiredAchievementMetric(achievement.criteria_json)) {
+      return retainedStates.get(achievement.id)!.map(state => ({ achievement, state, archived: true }));
+    }
+    const key = `${achievement.id}:${getRepeatKey(achievement)}`;
+    return [{ achievement, state: stateByAchievementAndRepeatKey.get(key) || {}, archived: false }];
+  });
+  const items = instances.map(({ achievement, state, archived }) => {
     const status = (state.status || 'locked') as AchievementStatus;
     const completeOrClaimed = status === 'completed' || status === 'claimed';
     const hiddenMasked = achievement.is_hidden && !completeOrClaimed;
@@ -2288,6 +2201,7 @@ export const listUserAchievements = async (
       rewards: achievement.rewards_json,
       sort_order: achievement.sort_order
     };
+    if (archived) view.repeat_key = String(state.repeat_key || 'once');
     return view;
   });
   const filtered = items.filter((item) => {
@@ -2327,13 +2241,14 @@ const findAchievementById = async (id: number) => {
   return achievements.find((achievement) => achievement.id === id) || null;
 };
 
-export const claimAchievementReward = async (userId: string, achievementId: number): Promise<{ ok: boolean; reason: string; rewards?: AchievementReward[]; new_points?: number }> => {
+export const claimAchievementReward = async (userId: string, achievementId: number, archivedRepeatKey?: string): Promise<{ ok: boolean; reason: string; rewards?: AchievementReward[]; new_points?: number }> => {
   await ensureAchievementTables();
   const achievement = await findAchievementById(achievementId);
   if (!achievement) return { ok: false, reason: 'NOT_FOUND' };
   const labels = await loadAchievementRewardLabels([achievement.rewards_json || []]);
   const displayRewards = applyAchievementRewardLabels(achievement.rewards_json || [], labels);
-  const repeatKey = getRepeatKey(achievement);
+  const repeatKey = usesRetiredAchievementMetric(achievement.criteria_json) && archivedRepeatKey
+    ? archivedRepeatKey : getRepeatKey(achievement);
   const rewards = achievement.rewards_json || [];
   if (getDbMode() === 'LOCAL_SQL') {
     const db = getSqliteDb();
@@ -2370,6 +2285,7 @@ export const claimAchievementReward = async (userId: string, achievementId: numb
     return result;
   }
   if (getDbMode() === 'MYSQL') {
+    await ensureMysqlAssetEventLogReady();
     const result = await getMysqlDb().transaction(async (tx) => {
       const state = await tx.get('SELECT * FROM user_achievements WHERE user_id = ? AND achievement_id = ? AND repeat_key = ? FOR UPDATE', userId, achievementId, repeatKey);
       if (!state || state.status !== 'completed') return { ok: false, reason: state?.status === 'claimed' ? 'ALREADY_CLAIMED' : 'NOT_COMPLETED' };
@@ -2577,6 +2493,7 @@ export const updateAchievement = async (id: number, payload: any) => {
   await ensureAchievementTables();
   const current = await findAchievementById(id);
   if (!current) return { ok: false as const, message: '업적을 찾을 수 없습니다.' };
+  if (usesRetiredAchievementMetric(current.criteria_json)) return { ok: false as const, message: '전환 이전 업적의 조건과 보상은 보존됩니다.' };
   const merged = { ...current, ...payload, code: current.code };
   const validated = validateAchievementPayload(merged);
   if (!validated.ok) return validated;
@@ -2626,7 +2543,7 @@ export const adminListAchievementProgress = async () => {
     `);
   }
   const counts = new Map(rows.map((row) => [Number(row.achievement_id), row]));
-  return achievements.map((achievement) => ({
+  return achievements.filter(a => !usesRetiredAchievementMetric(a.criteria_json)).map((achievement) => ({
     ...achievement,
     completed_count: Number(counts.get(achievement.id)?.completed_count || 0),
     claimed_count: Number(counts.get(achievement.id)?.claimed_count || 0)

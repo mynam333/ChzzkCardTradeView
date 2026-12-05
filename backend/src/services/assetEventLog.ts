@@ -1,7 +1,7 @@
 import { getDbMode, getMysqlDb, getSqlDialect, getSqliteDb, getSupabaseClient } from './db';
 import { toSqlDateTime } from '../repositories/mysql/dateUtils';
 
-export type AssetEventAssetType = 'card' | 'point' | 'cosmetic' | 'ticket' | 'title' | 'unknown';
+export type AssetEventAssetType = 'card' | 'point' | 'cosmetic' | 'fragment' | 'ticket' | 'title' | 'unknown';
 export type AssetEventAction =
   | 'add'
   | 'remove'

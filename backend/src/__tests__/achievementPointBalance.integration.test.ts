@@ -41,7 +41,7 @@ describe('point balance achievement snapshot', () => {
     expect(created.ok).toBe(true);
 
     // 기존 구현은 연관 없는 스냅샷 테이블 하나만 없어도 point_balance까지 갱신하지 못했습니다.
-    db.exec('DROP TABLE market_watches');
+    db.exec('DROP TABLE shop_purchases');
 
     const result = await listUserAchievements('point-achievement-user', { hidden: 'true' });
     const achievement = result.items.find((item) => item.code === 'hidden_point_balance_test');

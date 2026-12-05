@@ -37,8 +37,6 @@ export const isChatWorkerProcess = () => PROCESS_ROLE === 'chat-worker';
 export const shouldRunPushScheduler = () =>
   process.env.RUN_PUSH_SCHEDULER === 'true' || isSchedulerWorkerProcess();
 
-export const shouldRunMarketScheduler = () =>
-  process.env.RUN_MARKET_SCHEDULER === 'true' || isSchedulerWorkerProcess();
 
 export const shouldServeImageProxyInApi = () =>
   process.env.API_SERVE_IMAGE_PROXY !== 'false';

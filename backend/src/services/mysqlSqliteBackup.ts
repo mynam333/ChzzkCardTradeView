@@ -17,6 +17,8 @@ const BACKUP_TABLES = [
   'tutorial_rewards',
   'user_titles',
   'user_cards',
+  'user_image_blinds',
+  'card_sale_receipts',
   'trades',
   'value_history',
   'coupons',

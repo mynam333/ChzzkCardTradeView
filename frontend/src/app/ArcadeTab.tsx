@@ -52,7 +52,7 @@ import {
   waitForAbortableDelay
 } from './cropDetectiveRecovery';
 
-type GameType = 'quiz' | 'puzzle' | 'match' | 'value_duel' | 'crop_detective' | ActionGameType;
+type GameType = 'quiz' | 'puzzle' | 'match' | 'crop_detective' | ActionGameType;
 type QuizChoice = {
   channel_id: string;
   name: string;
@@ -64,12 +64,6 @@ type ArcadeCardOption = {
   image_url: string;
   fallback_image_url?: string | null;
   star: number;
-};
-
-type ValueDuelRound = {
-  round: number;
-  left: ArcadeCardOption;
-  right: ArcadeCardOption;
 };
 
 type QuizRound = {
@@ -123,7 +117,7 @@ type MinigameData = {
   choices?: QuizChoice[];
   cards?: MatchCardSource[];
   puzzle_pieces?: PuzzlePiece[];
-  rounds?: Array<QuizRound | ValueDuelRound | CropDetectiveRound>;
+  rounds?: Array<QuizRound | CropDetectiveRound>;
   total_rounds?: number;
   round_deadline_at?: string | null;
 };
@@ -221,18 +215,8 @@ type RoundAnswerResponse = {
   correct_channel_ids?: string[];
   timed_out?: boolean;
   has_next_round?: boolean;
-  next_round?: QuizRound | ValueDuelRound | CropDetectiveRound | null;
+  next_round?: QuizRound | CropDetectiveRound | null;
   next_round_deadline_at?: string | null;
-  total_rounds?: number;
-};
-
-type RoundStartResponse = {
-  success?: boolean;
-  message?: string;
-  round?: number;
-  round_data?: ValueDuelRound;
-  round_deadline_at?: string;
-  server_now?: string;
   total_rounds?: number;
 };
 
@@ -242,7 +226,7 @@ type PendingPaidRound = {
 };
 
 const GAME_TYPES: GameType[] = ['quiz', 'match', ...ACTION_GAME_TYPES];
-const LEGACY_GAME_TYPES: GameType[] = ['puzzle', 'crop_detective', 'value_duel'];
+const LEGACY_GAME_TYPES: GameType[] = ['puzzle', 'crop_detective'];
 
 const DAILY_GAME_DETAILS: Record<GameType, {
   title: string;
@@ -298,16 +282,6 @@ const DAILY_GAME_DETAILS: Record<GameType, {
     iconBackground: 'bg-sky-100 dark:bg-sky-500/10',
     badge: 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-500/20 dark:bg-sky-500/10 dark:text-sky-300',
     glow: 'from-sky-500/18 via-transparent to-transparent'
-  },
-  value_duel: {
-    title: '시세 듀얼',
-    description: '5문제 동안 두 스트리머 카드 중 현재 시세가 더 높은 쪽을 10초 안에 고르세요. 3문제 이상 맞히면 성공입니다.',
-    bonusCondition: '5문제 모두 정답',
-    Icon: Trophy,
-    accent: 'text-amber-700 dark:text-amber-300',
-    iconBackground: 'bg-amber-100 dark:bg-amber-500/10',
-    badge: 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-300',
-    glow: 'from-amber-500/18 via-transparent to-transparent'
   },
   crop_detective: {
     title: '확대 탐정',
@@ -1065,8 +1039,8 @@ const createLegacyPracticeMatchDeck = (rawCards: MatchCardSource[], sessionId: s
     .sort(() => 0.5 - Math.random());
 };
 
-const isRoundGame = (game: GameType | null): game is 'quiz' | 'value_duel' | 'crop_detective' =>
-  game === 'quiz' || game === 'value_duel' || game === 'crop_detective';
+const isRoundGame = (game: GameType | null): game is 'quiz' | 'crop_detective' =>
+  game === 'quiz' || game === 'crop_detective';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object');
@@ -1092,12 +1066,6 @@ const isQuizRound = (round: unknown): round is QuizRound => {
   return round.choices.length === 2 && round.choices.every(isQuizChoice) && hasUniqueChannelIds(round.choices);
 };
 
-const isValueDuelRound = (round: unknown): round is ValueDuelRound => {
-  if (!isRecord(round) || !Number.isInteger(Number(round.round)) || Number(round.round) < 0) return false;
-  if (!isArcadeCardOption(round.left) || !isArcadeCardOption(round.right)) return false;
-  return round.left.channel_id.trim() !== round.right.channel_id.trim();
-};
-
 const isCropDetectiveRound = (round: unknown): round is CropDetectiveRound => {
   if (!isRecord(round) || !Number.isInteger(Number(round.round)) || Number(round.round) < 0) return false;
   if (
@@ -1120,7 +1088,6 @@ const isRoundForGame = (
   round: unknown
 ) => {
   if (gameType === 'quiz') return isQuizRound(round);
-  if (gameType === 'value_duel') return isValueDuelRound(round);
   if (gameType === 'crop_detective') return isCropDetectiveRound(round);
   return false;
 };
@@ -1192,7 +1159,7 @@ type ParsedServerRoundProgress = {
 };
 
 type PaidRoundContract = {
-  rounds: Array<QuizRound | ValueDuelRound | CropDetectiveRound>;
+  rounds: Array<QuizRound | CropDetectiveRound>;
   totalRounds: number;
   currentRoundIndex: number;
   complete: boolean;
@@ -1244,7 +1211,7 @@ const parseServerRoundProgress = (
 
 const hasValidDisclosedRounds = (
   gameType: GameType,
-  rounds: Array<QuizRound | ValueDuelRound | CropDetectiveRound>,
+  rounds: Array<QuizRound | CropDetectiveRound>,
   expectedLength: number
 ) => (
   rounds.length === expectedLength &&
@@ -2637,7 +2604,7 @@ export const ArcadeTab: React.FC = () => {
     };
   }, []);
 
-  // 4. 5라운드형 게임 공통 상태 (시세 듀얼 / 카드 확대 탐정)
+  // 4. 5라운드형 게임 공통 상태 (카드 확대 탐정)
   const [roundIndex, setRoundIndex] = useState(0);
   const [roundTotalRounds, setRoundTotalRounds] = useState(ROUND_GAME_TOTAL_ROUNDS);
   const [roundAnswers, setRoundAnswers] = useState<Array<{ round: number; selected_channel_id: string }>>([]);
@@ -2646,15 +2613,12 @@ export const ArcadeTab: React.FC = () => {
   const [roundTimeLeft, setRoundTimeLeft] = useState(ROUND_GAME_ROUND_SECONDS);
   const [roundChecking, setRoundChecking] = useState(false);
   const [roundPressedChoice, setRoundPressedChoice] = useState<string | null>(null);
-  const [roundStartBusy, setRoundStartBusy] = useState(false);
   const [roundTimeoutRetryAttempt, setRoundTimeoutRetryAttempt] = useState(0);
   const roundDeadlineRef = useRef<number | null>(null);
   const [roundDeadlineSyncAt, setRoundDeadlineSyncAt] = useState<number | null>(null);
   const [roundSubmissionKey, setRoundSubmissionKey] = useState<string | null>(null);
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
   const [pendingPaidRound, setPendingPaidRound] = useState<PendingPaidRound | null>(null);
-  const roundStartInFlightRef = useRef(false);
-  const roundStartRequestRef = useRef(0);
   const [cropDetectiveReadyKey, setCropDetectiveReadyKey] = useState('');
   const [imageBlindMenu, setImageBlindMenu] = useState<{ x: number; y: number; imageUrl: string } | null>(null);
   const currentCropDetectiveRound = activeGame === 'crop_detective'
@@ -2951,8 +2915,6 @@ export const ArcadeTab: React.FC = () => {
     cropImageRecoveryRequestRef.current += 1;
     cropImageAutomaticRecoveryKeysRef.current.clear();
     autoSubmittedCompletedSessionsRef.current.clear();
-    roundStartRequestRef.current += 1;
-    roundStartInFlightRef.current = false;
     submitInFlightRef.current = false;
     setRoundSubmissionKey(null);
     setSubmitRetry(null);
@@ -2979,7 +2941,6 @@ export const ArcadeTab: React.FC = () => {
     setRoundFeedback(null);
     setRoundCorrectCount(0);
     setRoundChecking(false);
-    setRoundStartBusy(false);
     setRoundTimeoutRetryAttempt(0);
     setRoundDeadlineSyncAt(null);
     setRoundTimeLeft(ROUND_GAME_ROUND_SECONDS);
@@ -3231,17 +3192,10 @@ export const ArcadeTab: React.FC = () => {
           isRoundForGame(activeGame, nextRound) &&
           Number(nextRound.round) === expectedNextIndex
         );
-        const validDeferredValueDuelProtocol =
-          activeGame === 'value_duel' &&
-          data.has_next_round === hasNextRound &&
-          data.next_round === null &&
-          data.next_round_deadline_at === null;
         const validProtocol =
           Number.isInteger(responseTotalRounds) &&
           responseTotalRounds === roundTotalRounds &&
-          (activeGame === 'value_duel'
-            ? validDeferredValueDuelProtocol
-            : hasNextRound
+          (hasNextRound
               ? validNextRound && (
                   activeGame === 'crop_detective'
                     ? data.next_round_deadline_at === null && nextLocalDeadline === null
@@ -3256,11 +3210,7 @@ export const ArcadeTab: React.FC = () => {
           return;
         }
 
-        if (activeGame === 'value_duel') {
-          setPendingPaidRound(hasNextRound
-            ? { roundIndex: expectedNextIndex, localDeadlineAt: null }
-            : null);
-        } else if (nextRound) {
+        if (nextRound) {
           setServerClockOffsetMs(nextServerClockOffsetMs);
           setGameData((previousData) => {
             if (!previousData) return previousData;
@@ -3290,7 +3240,7 @@ export const ArcadeTab: React.FC = () => {
 
   const advanceToPaidRound = useCallback((
     pendingRound: PendingPaidRound,
-    disclosedRound?: QuizRound | ValueDuelRound | CropDetectiveRound
+    disclosedRound?: QuizRound | CropDetectiveRound
   ) => {
     if (!isRoundGame(activeGame)) return;
     const nextRound = disclosedRound || gameData?.rounds?.find((round) => round.round === pendingRound.roundIndex);
@@ -3609,7 +3559,7 @@ export const ArcadeTab: React.FC = () => {
     roundTimeLeft
   ]);
 
-  // 시세 듀얼 / 카드 확대 탐정 라운드 타이머 구동
+  // 카드 확대 탐정 라운드 타이머 구동
   useEffect(() => {
     if (!isRoundGame(activeGame) || gameBusy || roundChecking || gameResult || isGameOver || roundFeedback || (countdownLeft !== null && countdownLeft > 0)) return;
     // A refreshed paid crop round may already be expired. Its timeout is still
@@ -3690,8 +3640,6 @@ export const ArcadeTab: React.FC = () => {
     activeSessionRestoreAllowedRef.current = false;
     quickRestartRef.current = override?.quickStart === true;
     setGameBusy(true);
-    roundStartRequestRef.current += 1;
-    roundStartInFlightRef.current = false;
     submitInFlightRef.current = false;
     setRoundSubmissionKey(null);
     setSubmitRetry(null);
@@ -3718,7 +3666,6 @@ export const ArcadeTab: React.FC = () => {
     setRoundCorrectCount(0);
     setRoundTimeLeft(ROUND_GAME_ROUND_SECONDS);
     setRoundChecking(false);
-    setRoundStartBusy(false);
     setRoundTimeoutRetryAttempt(0);
     setRoundDeadlineSyncAt(null);
     setCropDetectiveReadyKey('');
@@ -3921,7 +3868,7 @@ export const ArcadeTab: React.FC = () => {
 
   // URL 파라미터로 연습 게임을 자동 시작합니다 (특정 유저·별 이미지 테스트용).
   // 예) /arcade?practice=quiz&channel=<channel_id>&star=3&blur=motion
-  //     practice=quiz|puzzle|match|value_duel|crop_detective (필수), channel=스트리머 channel_id, star=0~5, blur=(퀴즈) gaussian|mosaic|motion|radial, image=(퍼즐) 스냅샷 URL
+  //     practice=quiz|puzzle|match|crop_detective (필수), channel=스트리머 channel_id, star=0~5, blur=(퀴즈) gaussian|mosaic|motion|radial, image=(퍼즐) 스냅샷 URL
   useEffect(() => {
     if (autoStartRef.current || !user) return;
     const practiceType = searchParams.get('practice');
@@ -4194,7 +4141,7 @@ export const ArcadeTab: React.FC = () => {
   }, [submitRoundAnswer]);
 
   const handleRoundContinue = async () => {
-    if (!isRoundGame(activeGame) || !gameData?.rounds || !roundFeedback || isGameOver || roundStartBusy) return;
+    if (!isRoundGame(activeGame) || !gameData?.rounds || !roundFeedback || isGameOver) return;
     const isLastRound = roundIndex >= roundTotalRounds - 1;
     if (isLastRound) {
       submitResult({ answers: roundAnswers });
@@ -4205,79 +4152,6 @@ export const ArcadeTab: React.FC = () => {
     if (!isPracticeMode) {
       if (!pendingPaidRound || pendingPaidRound.roundIndex !== nextIndex) {
         toast('서버가 공개한 다음 라운드를 확인할 수 없어 진행을 중단했습니다.', 'error');
-        return;
-      }
-
-      if (activeGame === 'value_duel') {
-        if (!sessionId || pendingPaidRound.localDeadlineAt !== null || roundStartInFlightRef.current) return;
-
-        const requestId = ++roundStartRequestRef.current;
-        roundStartInFlightRef.current = true;
-        setRoundStartBusy(true);
-        try {
-          const res = await apiFetch('/minigames/round-start', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ session_id: sessionId, round: nextIndex })
-          });
-          const data = await res.json().catch(() => ({})) as RoundStartResponse;
-          if (requestId !== roundStartRequestRef.current) return;
-          if (!res.ok) {
-            toast(data.message || '다음 문제를 시작하지 못했습니다. 다시 시도해 주세요.', 'warning');
-            return;
-          }
-
-          const responseRound = Number(data.round);
-          const responseTotalRounds = Number(data.total_rounds);
-          const responseServerNowMs = Date.parse(data.server_now || '');
-          const responseDeadlineMs = Date.parse(data.round_deadline_at || '');
-          const nextRound = data.round_data;
-          const nextServerClockOffsetMs = responseServerNowMs - Date.now();
-          const nextLocalDeadline = getLocalRoundDeadline(
-            data.round_deadline_at,
-            nextServerClockOffsetMs
-          );
-          const validProtocol =
-            data.success === true &&
-            Number.isInteger(responseRound) &&
-            responseRound === nextIndex &&
-            Number.isInteger(responseTotalRounds) &&
-            responseTotalRounds === roundTotalRounds &&
-            Number.isFinite(responseServerNowMs) &&
-            Number.isFinite(responseDeadlineMs) &&
-            responseDeadlineMs > responseServerNowMs &&
-            isValueDuelRound(nextRound) &&
-            nextRound.round === nextIndex &&
-            nextLocalDeadline !== null;
-
-          if (!validProtocol) {
-            toast('다음 문제의 서버 검증 데이터를 확인할 수 없습니다. 다시 시도해 주세요.', 'error');
-            return;
-          }
-
-          setServerClockOffsetMs(nextServerClockOffsetMs);
-          setGameData((previousData) => {
-            if (!previousData) return previousData;
-            const rounds = [
-              ...(previousData.rounds || []).filter((round) => round.round !== nextRound.round),
-              nextRound
-            ].sort((left, right) => left.round - right.round);
-            return { ...previousData, rounds, total_rounds: responseTotalRounds };
-          });
-          advanceToPaidRound(
-            { roundIndex: nextIndex, localDeadlineAt: nextLocalDeadline },
-            nextRound
-          );
-        } catch {
-          if (requestId === roundStartRequestRef.current) {
-            toast('다음 문제를 시작하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.', 'warning');
-          }
-        } finally {
-          if (requestId === roundStartRequestRef.current) {
-            roundStartInFlightRef.current = false;
-            setRoundStartBusy(false);
-          }
-        }
         return;
       }
 
@@ -5093,102 +4967,6 @@ export const ArcadeTab: React.FC = () => {
               </div>
             </div>
           )}
-
-          {/* ======================================================== */}
-          {/* 게임 4: 시세 듀얼 */}
-          {/* ======================================================== */}
-          {activeGame === 'value_duel' && gameData.rounds && (() => {
-            const currentRound = gameData.rounds[roundIndex];
-            if (!isValueDuelRound(currentRound)) return null;
-            const selectedId = roundFeedback?.selected_channel_id || (roundChecking ? roundPressedChoice : null);
-            const correctIds = roundFeedback?.correct_channel_ids || [];
-            const leftState = {
-              selected: selectedId === currentRound.left.channel_id,
-              correct: correctIds.includes(currentRound.left.channel_id),
-              wrong: selectedId === currentRound.left.channel_id && roundFeedback?.correct === false
-            };
-            const rightState = {
-              selected: selectedId === currentRound.right.channel_id,
-              correct: correctIds.includes(currentRound.right.channel_id),
-              wrong: selectedId === currentRound.right.channel_id && roundFeedback?.correct === false
-            };
-
-            return (
-              <div className="flex flex-1 flex-col items-center justify-center space-y-4 sm:space-y-5">
-                <GameTimeLimit
-                  timeLeft={roundTimeLeft}
-                  totalSeconds={ROUND_GAME_ROUND_SECONDS}
-                  dangerSeconds={3}
-                  bonusLabel="5문제 만점 보너스"
-                  pausedLabel={roundFeedback ? '결과 확인' : undefined}
-                />
-
-                <div className="flex w-full max-w-3xl flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-[10px] font-black text-amber-800 dark:text-amber-200 sm:text-xs">
-                  <span>문제 <span className="cute-number-font">{roundIndex + 1}</span>/{roundTotalRounds}</span>
-                  <span>현재 정답 <span className="cute-number-font">{roundCorrectCount}</span>개</span>
-                  <span>각 문제 <span className="cute-number-font">{ROUND_GAME_ROUND_SECONDS}</span>초</span>
-                </div>
-
-                <div className="grid w-full max-w-3xl grid-cols-2 gap-3 sm:gap-5">
-                  <CardImageTile
-                    card={currentRound.left}
-                    showStarLabel={false}
-                    disabled={Boolean(roundFeedback) || roundChecking || gameBusy || isGameOver || (countdownLeft !== null && countdownLeft > 0)}
-                    imageBlindEnabled={Boolean(roundFeedback)}
-                    onClick={() => handleRoundChoice(currentRound.left.channel_id)}
-                    {...leftState}
-                  />
-                  <CardImageTile
-                    card={currentRound.right}
-                    showStarLabel={false}
-                    disabled={Boolean(roundFeedback) || roundChecking || gameBusy || isGameOver || (countdownLeft !== null && countdownLeft > 0)}
-                    imageBlindEnabled={Boolean(roundFeedback)}
-                    onClick={() => handleRoundChoice(currentRound.right.channel_id)}
-                    {...rightState}
-                  />
-                </div>
-
-                <div className="min-h-16 w-full max-w-3xl">
-                  {roundChecking && (
-                    <div className="flex items-center justify-center gap-2 rounded-2xl border border-border bg-secondary/45 px-4 py-3 text-xs font-black text-muted-foreground">
-                      <RefreshCw className="h-4 w-4 animate-spin text-primary" />
-                      라운드 결과 확인 중
-                    </div>
-                  )}
-                  {roundFeedback && (
-                    <div className={`flex flex-col gap-3 rounded-2xl border px-4 py-3 sm:flex-row sm:items-center sm:justify-between ${
-                      roundFeedback.locked
-                        ? 'border-primary/35 bg-primary/10 text-primary'
-                        : roundFeedback.correct
-                        ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                        : 'border-rose-400/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                    }`}>
-                      <div>
-                        <p className="text-sm font-black">{roundFeedback.locked ? '답안 저장 완료' : roundFeedback.correct ? '정답입니다' : roundFeedback.timed_out ? '시간 초과' : '오답입니다'}</p>
-                        <p className="mt-0.5 text-[10px] font-bold text-muted-foreground">
-                          {roundFeedback.locked ? '서버에 저장된 결과를 이어서 확인합니다.' : roundFeedback.correct ? '좋습니다. 다음 문제로 이어가세요.' : '다음 문제에서 만회할 수 있습니다.'}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleRoundContinue}
-                        disabled={isGameOver || roundStartBusy}
-                        aria-busy={roundStartBusy}
-                        className="cute-wiggle-hover inline-flex items-center justify-center gap-2 rounded-2xl bg-primary px-4 py-2 text-xs font-black text-primary-foreground active:scale-95 disabled:pointer-events-none disabled:opacity-55"
-                      >
-                        {roundStartBusy ? (
-                          <>
-                            <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                            다음 문제 준비 중
-                          </>
-                        ) : roundIndex >= roundTotalRounds - 1 ? '최종 결과 확인' : '다음 문제'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
 
           {/* ======================================================== */}
           {/* 게임 5: 카드 확대 탐정 */}

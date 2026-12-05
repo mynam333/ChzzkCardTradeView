@@ -7,6 +7,7 @@ import { additionalAchievements } from '../services/achievementCatalog';
 import {
   claimAchievementReward, ensureAchievementTables, listAchievements, listUserAchievements, validateAchievementPayload
 } from '../services/achievementService';
+import { readLegacyAchievementSnapshot } from '../services/liteLegacyAchievementSnapshot';
 import { ensureWeeklyMissionTables } from '../services/weeklyMissionSchema';
 
 const owner = 'catalog-test';
@@ -53,7 +54,8 @@ describe('expanded permanent achievements', () => {
   it('upgrades only matching legacy titles once, keeping claims and administrator edits', async () => {
     db.exec(`
       DELETE FROM system_configs WHERE key IN ('achievement_names_2026_11_20', 'achievement_names_2026_11_20_idioms');
-      UPDATE achievements SET name = '첫 마켓 구매' WHERE code = 'first_market_purchase';
+      INSERT INTO achievements(code, name, category, criteria_json)
+        VALUES ('first_market_purchase', '첫 마켓 구매', 'market', '{"type":"stat","metric":"market.purchase.count","target":1}');
       UPDATE achievements SET name = '마흔 개의 별자리' WHERE code = 'growth_constellation';
       UPDATE achievements SET name = '운영자가 정한 이름' WHERE code = 'arcade_guest_spotter';
       INSERT INTO achievements(code, name, category, criteria_json)
@@ -186,24 +188,19 @@ describe('expanded permanent achievements', () => {
     listing.run(owner, 'other', 'CANCELLED');
     listing.run('vendor', owner, 'SOLD');
     listing.run('vendor-2', owner, 'SOLD');
-    const market = (await listUserAchievements(owner)).items;
-    expect(market.find(a => a.code === 'legend_market_customers')).toMatchObject({ status: 'in_progress', progress_current: 99 });
-    expect(market.find(a => a.code === 'legend_market_scout')).toMatchObject({ progress_current: 3 });
-    expect(market.find(a => a.code === 'market_both_sides')).toMatchObject({ progress_current: 4 });
+    expect(await readLegacyAchievementSnapshot(owner)).toMatchObject({
+      'market.distinct_buyer_count': 99, 'market.distinct_seller_count': 2
+    });
     audit.run('hundredth', 'sold', owner, 'buyer-99');
-    const completed = (await listUserAchievements(owner)).items.find(a => a.code === 'legend_market_customers')!;
-    expect(completed.status).toBe('completed');
-    expect((await claimAchievementReward(owner, completed.achievement_id)).reason).toBe('OK');
-    expect(db.prepare('SELECT point, bonus_free_draw_tickets FROM users WHERE id = ?').get(owner))
-      .toEqual({ point: 16000, bonus_free_draw_tickets: 3 });
-    expect((await claimAchievementReward(owner, completed.achievement_id)).reason).toBe('ALREADY_CLAIMED');
+    expect((await readLegacyAchievementSnapshot(owner))['market.distinct_buyer_count']).toBe(100);
+    expect((await listAchievements()).some(a => a.code === 'legend_market_customers')).toBe(false);
   });
 
   it('credits existing wins in all five games and requires the final game to reach its own target', async () => {
     const legends = (await listAchievements()).filter(a => a.code.startsWith('legend_'));
-    expect(legends).toHaveLength(24);
-    expect(new Set(legends.map(a => a.category)).size).toBe(10);
-    expect(legends.filter(a => a.is_hidden)).toHaveLength(2);
+    expect(legends).toHaveLength(17);
+    expect(new Set(legends.map(a => a.category)).size).toBe(8);
+    expect(legends.filter(a => a.is_hidden)).toHaveLength(1);
     expect(legends.every(a => a.tier === 'legendary' && a.repeat_policy === 'once' && a.claim_policy === 'manual')).toBe(true);
     const stat = db.prepare('INSERT INTO user_achievement_stats(user_id,stat_key,stat_value) VALUES (?,?,?)');
     for (const game of ['quiz', 'match', 'fan_meeting', 'streamer_catch']) stat.run(owner, 'minigame.success.' + game + '.count', 500);

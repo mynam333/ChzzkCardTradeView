@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
     last_free_draw TIMESTAMPTZ,                  -- 마지막 무료 뽑기 충전 구간
     free_draw_tickets INTEGER NOT NULL DEFAULT 0, -- 주기 충전 무료 소환 기회
     bonus_free_draw_tickets INTEGER NOT NULL DEFAULT 0, -- 쿠폰/보상 추가 무료 소환 티켓
+    ticket_fragments INTEGER NOT NULL DEFAULT 0 CHECK (ticket_fragments BETWEEN 0 AND 2),
     banned_until TIMESTAMPTZ,                    -- 유저 차단 만료 일시 (NULL = 차단 없음)
     ban_reason TEXT,                             -- 유저 차단 사유 (nullable)
     representative_card_channel_id TEXT,         -- 대표 카드로 지정한 스트리머 채널 ID (nullable)
@@ -25,6 +26,32 @@ CREATE TABLE IF NOT EXISTS users (
     token_expires_at TIMESTAMPTZ,                -- 치지직 access_token 만료 시각
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS user_image_blinds (
+    user_id TEXT NOT NULL,
+    image_key TEXT NOT NULL,
+    image_url TEXT,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(user_id, image_key)
+);
+CREATE INDEX IF NOT EXISTS idx_user_image_blinds_user_created ON user_image_blinds(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS card_sale_receipts (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    fragments_earned INTEGER NOT NULL,
+    ticket_fragments INTEGER NOT NULL,
+    tickets_granted INTEGER NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, request_id)
+);
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    ALTER TABLE card_sale_receipts ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE user_image_blinds ENABLE ROW LEVEL SECURITY;
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS auth_sessions (
     id TEXT PRIMARY KEY,
@@ -71,38 +98,7 @@ CREATE INDEX IF NOT EXISTS idx_users_id_trgm ON users USING GIN (id gin_trgm_ops
 CREATE INDEX IF NOT EXISTS idx_users_banned_until ON users(banned_until) WHERE banned_until IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_deleted_user_accounts_username_trgm ON deleted_user_accounts USING GIN (username_snapshot gin_trgm_ops);
 
-CREATE TABLE IF NOT EXISTS user_asset_rankings (
-    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    username TEXT NOT NULL,
-    avatar_url TEXT,
-    role TEXT NOT NULL DEFAULT 'USER',
-    point BIGINT NOT NULL DEFAULT 0,
-    last_free_draw TIMESTAMPTZ,
-    banned_until TIMESTAMPTZ,
-    ban_reason TEXT,
-    status_message TEXT,
-    last_seen_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ,
-    card_count BIGINT NOT NULL DEFAULT 0,
-    cards_value BIGINT NOT NULL DEFAULT 0,
-    total_asset BIGINT NOT NULL DEFAULT 0,
-    total_rank BIGINT NOT NULL,
-    cards_rank BIGINT NOT NULL,
-    snapshot_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_user_asset_rankings_total ON user_asset_rankings(total_rank, user_id);
-CREATE INDEX IF NOT EXISTS idx_user_asset_rankings_cards ON user_asset_rankings(cards_rank, user_id);
-CREATE INDEX IF NOT EXISTS idx_user_asset_rankings_username_trgm ON user_asset_rankings USING GIN (username gin_trgm_ops);
 
-CREATE TABLE IF NOT EXISTS user_asset_ranking_cards (
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    channel_id TEXT NOT NULL,
-    star INTEGER NOT NULL DEFAULT 0,
-    card_count BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY(user_id, channel_id, star)
-);
-CREATE INDEX IF NOT EXISTS idx_user_asset_ranking_cards_channel_star_user ON user_asset_ranking_cards(channel_id, star, user_id);
-CREATE INDEX IF NOT EXISTS idx_user_asset_ranking_cards_user ON user_asset_ranking_cards(user_id);
 
 CREATE TABLE IF NOT EXISTS point_ledger_entries (
     id BIGSERIAL PRIMARY KEY,
@@ -271,7 +267,6 @@ CREATE TABLE IF NOT EXISTS streamers (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_streamers_name_trgm ON streamers USING GIN (name gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS idx_streamers_active_value ON streamers(is_active, base_value DESC);
 
 -- 상점 아이템 (기존 13번 테이블)
 -- user_cards가 shop_items를 외래키로 참조하므로 먼저 생성합니다.
@@ -592,10 +587,15 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS access_token TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS refresh_token TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS token_expires_at TIMESTAMPTZ;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS free_draw_tickets INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE streamers ADD COLUMN IF NOT EXISTS lifecycle_id TEXT;
+UPDATE streamers SET lifecycle_id = md5(random()::text || clock_timestamp()::text || channel_id)
+ WHERE lifecycle_id IS NULL OR lifecycle_id = '';
+ALTER TABLE streamers ALTER COLUMN lifecycle_id SET DEFAULT md5(random()::text || clock_timestamp()::text);
+ALTER TABLE streamers ALTER COLUMN lifecycle_id SET NOT NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ticket_fragments INTEGER NOT NULL DEFAULT 0 CHECK (ticket_fragments BETWEEN 0 AND 2);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS bonus_free_draw_tickets INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ALTER COLUMN point TYPE BIGINT USING point::BIGINT;
 ALTER TABLE deleted_user_accounts ALTER COLUMN point_at_deletion TYPE BIGINT USING point_at_deletion::BIGINT;
-ALTER TABLE user_asset_rankings ALTER COLUMN point TYPE BIGINT USING point::BIGINT;
 ALTER TABLE point_ledger_entries ALTER COLUMN amount TYPE BIGINT USING amount::BIGINT;
 ALTER TABLE point_ledger_entries ALTER COLUMN balance_after TYPE BIGINT USING balance_after::BIGINT;
 ALTER TABLE asset_event_logs ALTER COLUMN amount TYPE BIGINT USING amount::BIGINT;
@@ -1266,34 +1266,6 @@ $$ LANGUAGE plpgsql;
 CREATE OR REPLACE FUNCTION delete_user_account(p_user_id TEXT)
 RETURNS VOID AS $$
 BEGIN
-  UPDATE users u
-     SET point = u.point + refunds.amount
-    FROM (
-      SELECT bidder_id AS user_id, SUM(amount) AS amount
-        FROM (
-          SELECT mb.listing_id, mb.bidder_id, mb.amount
-            FROM market_listings ml
-            JOIN market_bids mb ON mb.listing_id = ml.id
-            JOIN (
-              SELECT listing_id, bidder_id, MAX(id) AS id
-                FROM market_bids
-               GROUP BY listing_id, bidder_id
-            ) latest ON latest.id = mb.id
-           WHERE ml.seller_id = p_user_id
-             AND ml.status = 'PENDING'
-          UNION ALL
-          SELECT ml.id AS listing_id, ml.current_bidder_id AS bidder_id, ml.bid_reserved AS amount
-            FROM market_listings ml
-           WHERE ml.seller_id = p_user_id
-             AND ml.status = 'PENDING'
-             AND ml.current_bidder_id IS NOT NULL
-             AND COALESCE(ml.bid_reserved, 0) > 0
-             AND NOT EXISTS (SELECT 1 FROM market_bids mb WHERE mb.listing_id = ml.id)
-        ) pending_refunds
-       GROUP BY bidder_id
-    ) refunds
-   WHERE u.id = refunds.user_id;
-
   UPDATE market_listings SET buyer_id = NULL WHERE buyer_id = p_user_id;
   DELETE FROM market_listings WHERE seller_id = p_user_id;
   DELETE FROM trades WHERE sender_id = p_user_id OR receiver_id = p_user_id;
@@ -1314,49 +1286,20 @@ END;
 $$ LANGUAGE plpgsql;
 
 -- 스트리머 방송 횟수 원자적 증가
-CREATE OR REPLACE FUNCTION increment_streamer_broadcast(p_channel_id TEXT)
-RETURNS VOID AS $$
-  UPDATE streamers SET broadcast_count = broadcast_count + 1, updated_at = NOW()
-   WHERE channel_id = p_channel_id;
-$$ LANGUAGE sql;
+DROP FUNCTION IF EXISTS increment_streamer_broadcast(TEXT);
 
 -- 스트리머 채팅 카운트 원자적 증가
-CREATE OR REPLACE FUNCTION increment_streamer_chat(p_channel_id TEXT, p_count INTEGER)
-RETURNS VOID AS $$
-  UPDATE streamers SET chat_count = chat_count + p_count, updated_at = NOW()
-   WHERE channel_id = p_channel_id;
-$$ LANGUAGE sql;
+DROP FUNCTION IF EXISTS increment_streamer_chat(TEXT, INTEGER);
 
 -- 스트리머 채팅 카운트 배치 증가
 -- p_counts: [{ "channel_id": "...", "count": 123 }, ...]
-CREATE OR REPLACE FUNCTION bulk_increment_streamer_chat(p_counts JSONB)
-RETURNS VOID AS $$
-DECLARE
-  c JSONB;
-BEGIN
-  FOR c IN SELECT * FROM jsonb_array_elements(p_counts)
-  LOOP
-    UPDATE streamers
-       SET chat_count = chat_count + GREATEST(COALESCE((c->>'count')::INTEGER, 0), 0),
-           updated_at = NOW()
-     WHERE channel_id = c->>'channel_id';
-  END LOOP;
-END;
-$$ LANGUAGE plpgsql;
+DROP FUNCTION IF EXISTS bulk_increment_streamer_chat(JSONB);
 
 -- 스트리머 채팅 카운트 원자적 차감 (0 하한)
-CREATE OR REPLACE FUNCTION decrement_streamer_chat(p_channel_id TEXT, p_amount INTEGER)
-RETURNS VOID AS $$
-  UPDATE streamers SET chat_count = GREATEST(chat_count - p_amount, 0), updated_at = NOW()
-   WHERE channel_id = p_channel_id;
-$$ LANGUAGE sql;
+DROP FUNCTION IF EXISTS decrement_streamer_chat(TEXT, INTEGER);
 
 -- 스트리머 누적 방송 시간(분) 원자적 증가
-CREATE OR REPLACE FUNCTION increment_streamer_minutes(p_channel_id TEXT, p_minutes INTEGER)
-RETURNS VOID AS $$
-  UPDATE streamers SET broadcast_minutes = broadcast_minutes + p_minutes, updated_at = NOW()
-   WHERE channel_id = p_channel_id;
-$$ LANGUAGE sql;
+DROP FUNCTION IF EXISTS increment_streamer_minutes(TEXT, INTEGER);
 
 -- 스케줄러 1주기 계산 결과를 단일 호출로 일괄 반영 (네트워크 왕복 최소화)
 -- p_updates: StreamerScheduleResult[] 형태의 JSONB 배열
@@ -1366,430 +1309,161 @@ $$ LANGUAGE sql;
 -- chat_count는 GREATEST(chat_count - consumed_chats, 0)로 상대 차감하여 집계 도중 유입분 보존.
 -- 라이브 상태와 치지직 채널 프로필은 polled=true(이번 주기 HTTP 폴링)인 경우에만 갱신.
 CREATE OR REPLACE FUNCTION bulk_apply_streamer_schedule(p_updates JSONB)
-RETURNS VOID AS $$
-  WITH updates AS (
-    SELECT *
-      FROM jsonb_to_recordset(p_updates) AS u(
-        channel_id TEXT,
-        prev_value INTEGER,
-        base_value INTEGER,
-        activity_score INTEGER,
-        broadcast_multiplier REAL,
-        add_minutes INTEGER,
-        add_broadcast_count INTEGER,
-        consumed_chats INTEGER,
-        polled BOOLEAN,
-        is_active BOOLEAN,
-        follower_count INTEGER,
-        name TEXT,
-        logo_url TEXT,
-        last_broadcast_at TEXT
-      )
-  )
-  UPDATE streamers s
-     SET prev_value           = u.prev_value,
-         base_value           = u.base_value,
-         activity_score       = u.activity_score,
-         broadcast_multiplier = u.broadcast_multiplier,
-         broadcast_minutes    = s.broadcast_minutes + COALESCE(u.add_minutes, 0),
-         broadcast_count      = s.broadcast_count + COALESCE(u.add_broadcast_count, 0),
-         chat_count           = GREATEST(s.chat_count - COALESCE(u.consumed_chats, 0), 0),
-         is_active            = CASE WHEN COALESCE(u.polled, FALSE) THEN COALESCE(u.is_active, FALSE) ELSE s.is_active END,
-         follower_count       = CASE WHEN COALESCE(u.polled, FALSE) THEN COALESCE(u.follower_count, s.follower_count) ELSE s.follower_count END,
-         name                 = CASE
-                                  WHEN COALESCE(u.polled, FALSE)
-                                  THEN COALESCE(NULLIF(BTRIM(u.name), ''), s.name)
-                                  ELSE s.name
-                                END,
-         logo_url             = CASE WHEN COALESCE(u.polled, FALSE) THEN u.logo_url ELSE s.logo_url END,
-         last_broadcast_at    = CASE
-                                  WHEN COALESCE(u.polled, FALSE)
-                                  THEN COALESCE(NULLIF(u.last_broadcast_at, '')::TIMESTAMPTZ, s.last_broadcast_at)
-                                  ELSE s.last_broadcast_at
-                                END,
-         updated_at           = NOW()
-    FROM updates u
+RETURNS VOID LANGUAGE sql AS $$
+  UPDATE streamers s SET is_active = u.is_active, follower_count = u.follower_count,
+      name = COALESCE(NULLIF(BTRIM(u.name), ''), s.name), logo_url = u.logo_url,
+      last_broadcast_at = COALESCE(u.last_broadcast_at, s.last_broadcast_at),
+      broadcast_minutes = s.broadcast_minutes + u.add_minutes,
+      broadcast_count = s.broadcast_count + u.add_broadcast_count, updated_at = NOW()
+    FROM jsonb_to_recordset(p_updates) AS u(channel_id TEXT, name TEXT, logo_url TEXT,
+      is_active BOOLEAN, follower_count INTEGER, last_broadcast_at TIMESTAMPTZ, add_minutes INTEGER, add_broadcast_count INTEGER)
    WHERE s.channel_id = u.channel_id;
-$$ LANGUAGE sql;
+$$;
 
 -- 1:1 교환 2단계 원자적 체결(제안자 최종 승인): 카드/포인트/코스메틱을 단일 트랜잭션으로 정산
 -- 반환: 'OK' | 'NOT_FOUND' | 'NOT_CONFIRMED' | 'FORBIDDEN' | 'CARD_SHORTAGE' | 'CARD_MOVE_INCOMPLETE'
 --       | 'SENDER_POINT_SHORT' | 'RECEIVER_POINT_SHORT' | 'USER_NOT_FOUND' | 'FAILED:<msg>'
-CREATE OR REPLACE FUNCTION finalize_trade(p_trade_id INTEGER, p_actor TEXT)
-RETURNS TEXT AS $$
-DECLARE
-  t                     trades%ROWTYPE;
-  item                  JSONB;
-  cid                   TEXT;
-  cnt                   INTEGER;
-  star_val              INTEGER;
-  picked_ids            INTEGER[];
-  picked_count          INTEGER;
-  sender_out            INTEGER;
-  receiver_out          INTEGER;
-  s_point               BIGINT;
-  r_point               BIGINT;
-  sender_balance_after  BIGINT;
-  receiver_balance_after BIGINT;
-  sender_delta          BIGINT;
-  receiver_delta        BIGINT;
-  sender_with_cosmetics BOOLEAN;
-  receiver_with_cosmetics BOOLEAN;
-  moved_count           INTEGER;
-BEGIN
-  PERFORM pg_advisory_xact_lock(hashtext('finalize_trade:' || p_trade_id::TEXT));
-
-  SELECT * INTO t FROM trades WHERE id = p_trade_id FOR UPDATE;
-  IF NOT FOUND THEN RETURN 'NOT_FOUND'; END IF;
-  IF t.status <> 'CONFIRMED' THEN RETURN 'NOT_CONFIRMED'; END IF;
-  IF t.sender_id <> p_actor THEN RETURN 'FORBIDDEN'; END IF;
-
-  sender_out := GREATEST(COALESCE((t.sender_offer->>'point')::INTEGER, 0), 0);
-  receiver_out := GREATEST(COALESCE((t.receiver_offer->>'point')::INTEGER, 0), 0);
-  sender_with_cosmetics := COALESCE((t.sender_offer->>'with_cosmetics')::BOOLEAN, FALSE);
-  receiver_with_cosmetics := COALESCE((t.receiver_offer->>'with_cosmetics')::BOOLEAN, FALSE);
-
-  -- 포인트 잔액 검증
-  SELECT point INTO s_point FROM users WHERE id = t.sender_id FOR UPDATE;
-  SELECT point INTO r_point FROM users WHERE id = t.receiver_id FOR UPDATE;
-  IF s_point IS NULL OR r_point IS NULL THEN RETURN 'USER_NOT_FOUND'; END IF;
-  IF s_point < sender_out THEN RETURN 'SENDER_POINT_SHORT'; END IF;
-  IF r_point < receiver_out THEN RETURN 'RECEIVER_POINT_SHORT'; END IF;
-
-  -- 보낸 사람 카드 → 받는 사람. 마켓에 등록된 카드는 제외하고, 포함 미선택 시 코스메틱을 원소유자에게 반환한다.
-  FOR item IN SELECT * FROM jsonb_array_elements(COALESCE(t.sender_offer->'cards', '[]'::jsonb)) LOOP
-    cid := item->>'channel_id';
-    cnt := (item->>'count')::INTEGER;
-    star_val := COALESCE((item->>'star')::INTEGER, 0);
-    IF cnt IS NULL OR cnt <= 0 THEN CONTINUE; END IF;
-
-    SELECT ARRAY_AGG(id), COUNT(*)::INTEGER
-      INTO picked_ids, picked_count
-      FROM (
-        SELECT uc.id
-          FROM user_cards uc
-         WHERE uc.user_id = t.sender_id
-           AND uc.channel_id = cid
-           AND COALESCE(uc.star, 0) = star_val
-           AND COALESCE(uc.is_locked, FALSE) = FALSE
-           AND NOT EXISTS (
-             SELECT 1 FROM market_listings ml
-              WHERE ml.user_card_id = uc.id
-                AND ml.status = 'PENDING'
-           )
-         ORDER BY CASE WHEN uc.favorite_order IS NULL THEN 1 ELSE 0 END,
-                  uc.favorite_order ASC,
-                  uc.id DESC
-         LIMIT cnt
-         FOR UPDATE
-      ) picked;
-
-    IF COALESCE(picked_count, 0) < cnt THEN RAISE EXCEPTION 'CARD_SHORTAGE'; END IF;
-
-    IF NOT sender_with_cosmetics THEN
-      INSERT INTO user_cosmetics (user_id, item_id, quantity)
-      SELECT t.sender_id, border_item_id, COUNT(*)::INTEGER
-        FROM user_cards
-       WHERE id = ANY(picked_ids)
-         AND border_item_id IS NOT NULL
-       GROUP BY border_item_id
-      ON CONFLICT (user_id, item_id)
-      DO UPDATE SET quantity = user_cosmetics.quantity + EXCLUDED.quantity;
-
-      INSERT INTO user_cosmetics (user_id, item_id, quantity)
-      SELECT t.sender_id, name_effect_item_id, COUNT(*)::INTEGER
-        FROM user_cards
-       WHERE id = ANY(picked_ids)
-         AND name_effect_item_id IS NOT NULL
-       GROUP BY name_effect_item_id
-      ON CONFLICT (user_id, item_id)
-      DO UPDATE SET quantity = user_cosmetics.quantity + EXCLUDED.quantity;
-
-      UPDATE user_cards
-         SET border_item_id = NULL,
-             name_effect_item_id = NULL
-       WHERE id = ANY(picked_ids);
-    END IF;
-
-    INSERT INTO asset_event_logs
-      (user_id, counterparty_user_id, from_user_id, to_user_id, asset_type, action, quantity,
-       source_type, source_id, reason, description, card_id, channel_id, serial_number, star, metadata)
-    SELECT
-      t.sender_id,
-      t.receiver_id,
-      t.sender_id,
-      t.receiver_id,
-      'card',
-      'move',
-      1,
-      'trade',
-      p_trade_id::TEXT,
-      'trade_card_move',
-      '1:1 교환 #' || p_trade_id::TEXT || ' 카드 이동',
-      uc.id,
-      uc.channel_id,
-      uc.serial_number,
-      COALESCE(uc.star, 0),
-      jsonb_build_object('trade_id', p_trade_id, 'with_cosmetics', sender_with_cosmetics, 'requested_star', star_val)
-      FROM user_cards uc
-     WHERE uc.id = ANY(picked_ids);
-
-    UPDATE user_cards
-       SET user_id = t.receiver_id
-     WHERE id = ANY(picked_ids);
-    GET DIAGNOSTICS moved_count = ROW_COUNT;
-    IF moved_count <> picked_count THEN RAISE EXCEPTION 'CARD_MOVE_INCOMPLETE'; END IF;
-  END LOOP;
-
-  -- 받는 사람 카드 → 보낸 사람. 마켓에 등록된 카드는 제외하고, 포함 미선택 시 코스메틱을 원소유자에게 반환한다.
-  FOR item IN SELECT * FROM jsonb_array_elements(COALESCE(t.receiver_offer->'cards', '[]'::jsonb)) LOOP
-    cid := item->>'channel_id';
-    cnt := (item->>'count')::INTEGER;
-    star_val := COALESCE((item->>'star')::INTEGER, 0);
-    IF cnt IS NULL OR cnt <= 0 THEN CONTINUE; END IF;
-
-    SELECT ARRAY_AGG(id), COUNT(*)::INTEGER
-      INTO picked_ids, picked_count
-      FROM (
-        SELECT uc.id
-          FROM user_cards uc
-         WHERE uc.user_id = t.receiver_id
-           AND uc.channel_id = cid
-           AND COALESCE(uc.star, 0) = star_val
-           AND COALESCE(uc.is_locked, FALSE) = FALSE
-           AND NOT EXISTS (
-             SELECT 1 FROM market_listings ml
-              WHERE ml.user_card_id = uc.id
-                AND ml.status = 'PENDING'
-           )
-         ORDER BY CASE WHEN uc.favorite_order IS NULL THEN 1 ELSE 0 END,
-                  uc.favorite_order ASC,
-                  uc.id DESC
-         LIMIT cnt
-         FOR UPDATE
-      ) picked;
-
-    IF COALESCE(picked_count, 0) < cnt THEN RAISE EXCEPTION 'CARD_SHORTAGE'; END IF;
-
-    IF NOT receiver_with_cosmetics THEN
-      INSERT INTO user_cosmetics (user_id, item_id, quantity)
-      SELECT t.receiver_id, border_item_id, COUNT(*)::INTEGER
-        FROM user_cards
-       WHERE id = ANY(picked_ids)
-         AND border_item_id IS NOT NULL
-       GROUP BY border_item_id
-      ON CONFLICT (user_id, item_id)
-      DO UPDATE SET quantity = user_cosmetics.quantity + EXCLUDED.quantity;
-
-      INSERT INTO user_cosmetics (user_id, item_id, quantity)
-      SELECT t.receiver_id, name_effect_item_id, COUNT(*)::INTEGER
-        FROM user_cards
-       WHERE id = ANY(picked_ids)
-         AND name_effect_item_id IS NOT NULL
-       GROUP BY name_effect_item_id
-      ON CONFLICT (user_id, item_id)
-      DO UPDATE SET quantity = user_cosmetics.quantity + EXCLUDED.quantity;
-
-      UPDATE user_cards
-         SET border_item_id = NULL,
-             name_effect_item_id = NULL
-       WHERE id = ANY(picked_ids);
-    END IF;
-
-    INSERT INTO asset_event_logs
-      (user_id, counterparty_user_id, from_user_id, to_user_id, asset_type, action, quantity,
-       source_type, source_id, reason, description, card_id, channel_id, serial_number, star, metadata)
-    SELECT
-      t.receiver_id,
-      t.sender_id,
-      t.receiver_id,
-      t.sender_id,
-      'card',
-      'move',
-      1,
-      'trade',
-      p_trade_id::TEXT,
-      'trade_card_move',
-      '1:1 교환 #' || p_trade_id::TEXT || ' 카드 이동',
-      uc.id,
-      uc.channel_id,
-      uc.serial_number,
-      COALESCE(uc.star, 0),
-      jsonb_build_object('trade_id', p_trade_id, 'with_cosmetics', receiver_with_cosmetics, 'requested_star', star_val)
-      FROM user_cards uc
-     WHERE uc.id = ANY(picked_ids);
-
-    UPDATE user_cards
-       SET user_id = t.sender_id
-     WHERE id = ANY(picked_ids);
-    GET DIAGNOSTICS moved_count = ROW_COUNT;
-    IF moved_count <> picked_count THEN RAISE EXCEPTION 'CARD_MOVE_INCOMPLETE'; END IF;
-  END LOOP;
-
-  -- 포인트 정산 (양방향)
-  UPDATE users
-     SET point = point - sender_out + receiver_out
-   WHERE id = t.sender_id
-   RETURNING point INTO sender_balance_after;
-
-  UPDATE users
-     SET point = point - receiver_out + sender_out
-   WHERE id = t.receiver_id
-   RETURNING point INTO receiver_balance_after;
-
-  sender_delta := receiver_out - sender_out;
-  receiver_delta := sender_out - receiver_out;
-
-  IF sender_delta <> 0 THEN
-    INSERT INTO point_ledger_entries
-      (user_id, counterparty_user_id, amount, balance_after, source_type, source_id, reason, description, metadata)
-    VALUES (
-      t.sender_id,
-      t.receiver_id,
-      sender_delta,
-      sender_balance_after,
-      'trade',
-      p_trade_id::TEXT,
-      'trade_finalize',
-      '1:1 교환 체결 #' || p_trade_id::TEXT,
-      jsonb_build_object('trade_id', p_trade_id, 'sender_out', sender_out, 'receiver_out', receiver_out)
-    );
-  END IF;
-
-  IF receiver_delta <> 0 THEN
-    INSERT INTO point_ledger_entries
-      (user_id, counterparty_user_id, amount, balance_after, source_type, source_id, reason, description, metadata)
-    VALUES (
-      t.receiver_id,
-      t.sender_id,
-      receiver_delta,
-      receiver_balance_after,
-      'trade',
-      p_trade_id::TEXT,
-      'trade_finalize',
-      '1:1 교환 체결 #' || p_trade_id::TEXT,
-      jsonb_build_object('trade_id', p_trade_id, 'sender_out', sender_out, 'receiver_out', receiver_out)
-    );
-  END IF;
-
-  UPDATE trades SET status = 'ACCEPTED', completed_at = NOW() WHERE id = p_trade_id;
-  RETURN 'OK';
-EXCEPTION
-  WHEN SQLSTATE 'P0001' THEN
-    IF SQLERRM = 'CARD_SHORTAGE' THEN RETURN 'CARD_SHORTAGE'; END IF;
-    IF SQLERRM = 'CARD_MOVE_INCOMPLETE' THEN RETURN 'CARD_MOVE_INCOMPLETE'; END IF;
-    RETURN 'FAILED:' || SQLERRM;
-  WHEN OTHERS THEN
-    RETURN 'FAILED:' || SQLERRM;
-END;
-$$ LANGUAGE plpgsql;
+DROP FUNCTION IF EXISTS finalize_trade(INTEGER, TEXT);
 
 -- 카드 판매: 삭제 대상 카드의 별 배율을 반영해 포인트 지급까지 단일 트랜잭션으로 처리
-CREATE OR REPLACE FUNCTION sell_cards_atomic(p_user_id TEXT, p_actions JSONB)
-RETURNS INTEGER AS $$
+DROP FUNCTION IF EXISTS sell_cards_atomic(TEXT, JSONB);
+CREATE OR REPLACE FUNCTION sell_cards_atomic(
+  p_user_id TEXT, p_request_id TEXT, p_fingerprint TEXT, p_actions JSONB
+) RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE
-  a JSONB;
+  item JSONB;
   cid TEXT;
-  card_star INTEGER;
-  cnt INTEGER;
-  base_value INTEGER;
-  picked_ids INTEGER[];
-  picked_count INTEGER;
-  gained INTEGER;
-  total INTEGER := 0;
+  wanted INTEGER;
+  removed INTEGER;
+  earned INTEGER := 0;
+  remainder INTEGER;
+  tickets INTEGER;
+  receipt card_sale_receipts%ROWTYPE;
 BEGIN
-  PERFORM pg_advisory_xact_lock(hashtext('sell_cards:' || p_user_id));
-
-  FOR a IN SELECT * FROM jsonb_array_elements(p_actions)
-  LOOP
-    cid := a->>'channel_id';
-    card_star := COALESCE((a->>'star')::INTEGER, 0);
-    cnt := (a->>'count')::INTEGER;
-    base_value := (a->>'base_value')::INTEGER;
-    IF cid IS NULL OR cnt IS NULL OR cnt <= 0 THEN CONTINUE; END IF;
-
-    SELECT
-      ARRAY_AGG(id),
-      COUNT(*),
-      COALESCE(SUM(ROUND(base_value * (1 + COALESCE(star, 0) * 0.8))::INTEGER), 0)
-    INTO picked_ids, picked_count, gained
-    FROM (
-      SELECT id, star
-        FROM user_cards
-       WHERE user_id = p_user_id
-         AND channel_id = cid
-         AND COALESCE(star, 0) = card_star
-         AND COALESCE(is_locked, FALSE) = FALSE
-         AND border_item_id IS NULL
-         AND name_effect_item_id IS NULL
-         AND NOT EXISTS (
-           SELECT 1
-             FROM market_listings ml
-            WHERE ml.user_card_id = user_cards.id
-              AND ml.status = 'PENDING'
-         )
-       ORDER BY id ASC
-       LIMIT cnt
-       FOR UPDATE
-    ) picked;
-
-    IF picked_count < cnt THEN
-      RAISE EXCEPTION 'CARD_SHORTAGE';
-    END IF;
-
-    DELETE FROM user_cards WHERE id = ANY(picked_ids);
-    total := total + gained;
+  IF jsonb_typeof(p_actions) IS DISTINCT FROM 'array' OR jsonb_array_length(p_actions) = 0 THEN
+    RAISE EXCEPTION 'INVALID_SALE';
+  END IF;
+  FOR cid IN SELECT DISTINCT a->>'channelId' FROM jsonb_array_elements(p_actions) a ORDER BY 1 LOOP
+    PERFORM pg_advisory_xact_lock(hashtext('economy:streamer-card:' || cid));
+    PERFORM channel_id FROM streamers WHERE channel_id = cid FOR UPDATE;
   END LOOP;
-
-  IF total > 0 THEN
-    UPDATE users SET point = point + total WHERE id = p_user_id;
+  SELECT ticket_fragments INTO remainder FROM users WHERE id = p_user_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'USER_NOT_FOUND'; END IF;
+  SELECT * INTO receipt FROM card_sale_receipts WHERE user_id = p_user_id AND request_id = p_request_id;
+  IF FOUND THEN
+    IF receipt.fingerprint IS DISTINCT FROM p_fingerprint THEN RAISE EXCEPTION 'REQUEST_ID_CONFLICT'; END IF;
+    RETURN jsonb_build_object('fragments_earned', receipt.fragments_earned,
+      'ticket_fragments', receipt.ticket_fragments, 'tickets_granted', receipt.tickets_granted);
   END IF;
 
-  RETURN total;
+  FOR item IN SELECT value FROM jsonb_array_elements(p_actions) LOOP
+    wanted := (item->>'count')::INTEGER;
+    IF wanted IS NULL OR wanted <= 0 THEN RAISE EXCEPTION 'INVALID_SALE'; END IF;
+    WITH picked AS (
+      SELECT id FROM user_cards
+       WHERE user_id = p_user_id AND channel_id = item->>'channelId'
+         AND COALESCE(star, 0) = (item->>'star')::INTEGER AND NOT COALESCE(is_locked, FALSE)
+         AND border_item_id IS NULL AND name_effect_item_id IS NULL
+       ORDER BY id LIMIT wanted FOR UPDATE
+    ), sold AS (
+      DELETE FROM user_cards WHERE id IN (SELECT id FROM picked)
+      RETURNING id, channel_id, serial_number, star
+    )
+    INSERT INTO asset_event_logs (user_id, asset_type, action, quantity, source_type, source_id,
+                                  reason, card_id, channel_id, serial_number, star)
+      SELECT p_user_id, 'card', 'delete', 1, 'card_sell', p_request_id, 'card_sell_delete',
+             id, channel_id, serial_number, star FROM sold;
+    GET DIAGNOSTICS removed = ROW_COUNT;
+    IF removed <> wanted THEN RAISE EXCEPTION 'CARD_SHORTAGE'; END IF;
+    earned := earned + removed;
+  END LOOP;
+  tickets := (earned + remainder) / 3;
+  remainder := (earned + remainder) % 3;
+  UPDATE users SET ticket_fragments = remainder, bonus_free_draw_tickets = bonus_free_draw_tickets + tickets
+   WHERE id = p_user_id;
+  INSERT INTO card_sale_receipts(user_id, request_id, fingerprint, fragments_earned, ticket_fragments, tickets_granted)
+    VALUES (p_user_id, p_request_id, p_fingerprint, earned, remainder, tickets);
+  RETURN jsonb_build_object('fragments_earned', earned, 'ticket_fragments', remainder, 'tickets_granted', tickets);
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
--- 카드 합성: 대상 카드 별 상승과 0성 재료 소모를 단일 트랜잭션으로 처리
-CREATE OR REPLACE FUNCTION fuse_card_atomic(p_user_id TEXT, p_channel_id TEXT, p_star INTEGER)
-RETURNS TEXT AS $$
-DECLARE
-  target_id INTEGER;
-  fodder_id INTEGER;
+-- The backend checks the authenticated actor before inserting. Protect the registration
+-- block in the same channel lock as the insertion for concurrent PostgREST requests.
+CREATE OR REPLACE FUNCTION guard_streamer_registration() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
-  IF p_star >= 5 THEN RETURN 'MAX_STAR'; END IF;
-  PERFORM pg_advisory_xact_lock(hashtext('fuse_card:' || p_user_id || ':' || p_channel_id));
-
-  SELECT id INTO target_id
-    FROM user_cards
-   WHERE user_id = p_user_id AND channel_id = p_channel_id AND COALESCE(star, 0) = p_star
-     AND NOT EXISTS (
-       SELECT 1 FROM market_listings ml
-        WHERE ml.user_card_id = user_cards.id AND ml.status = 'PENDING'
-     )
-   ORDER BY id ASC
-   LIMIT 1
-   FOR UPDATE;
-  IF target_id IS NULL THEN RETURN 'NO_TARGET'; END IF;
-
-  SELECT id INTO fodder_id
-    FROM user_cards
-   WHERE user_id = p_user_id AND channel_id = p_channel_id AND COALESCE(star, 0) = 0 AND id <> target_id
-     AND NOT EXISTS (
-       SELECT 1 FROM market_listings ml
-        WHERE ml.user_card_id = user_cards.id AND ml.status = 'PENDING'
-     )
-   ORDER BY id ASC
-   LIMIT 1
-   FOR UPDATE;
-  IF fodder_id IS NULL THEN RETURN 'NO_FODDER'; END IF;
-
-  UPDATE user_cards SET star = p_star + 1 WHERE id = target_id;
-  DELETE FROM user_cards WHERE id = fodder_id;
-  RETURN 'OK';
+  PERFORM pg_advisory_xact_lock(hashtext('economy:streamer-card:' || NEW.channel_id));
+  IF NEW.registered_by IS DISTINCT FROM NEW.channel_id AND
+     EXISTS (SELECT 1 FROM streamer_registration_blocks WHERE channel_id = NEW.channel_id) THEN
+    RAISE EXCEPTION 'STREAMER_REGISTRATION_BLOCKED';
+  END IF;
+  RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
+DROP TRIGGER IF EXISTS lite_check_registration ON streamers;
+CREATE TRIGGER lite_check_registration BEFORE INSERT ON streamers
+FOR EACH ROW EXECUTE FUNCTION guard_streamer_registration();
 
--- 카드 합성 v2: 여러 별 등급 재료를 한 번에 소모해 대상 카드 별을 상승
+CREATE OR REPLACE FUNCTION settle_streamer_card_deletion(
+  cid TEXT, expected_lifecycle TEXT, prevent_registration BOOLEAN, block_reason TEXT, actor_id TEXT
+) RETURNS JSONB LANGUAGE plpgsql AS $$
+DECLARE
+  lifecycle TEXT;
+  holders JSONB := '[]'::jsonb;
+  removed INTEGER := 0;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('economy:streamer-card:' || cid));
+  SELECT lifecycle_id INTO lifecycle FROM streamers WHERE channel_id = cid FOR UPDATE;
+  IF NOT FOUND THEN RETURN jsonb_build_object('already_settled', TRUE, 'users', holders); END IF;
+  IF expected_lifecycle IS NOT NULL AND lifecycle IS DISTINCT FROM expected_lifecycle THEN
+    RAISE EXCEPTION 'STREAMER_LIFECYCLE_CHANGED';
+  END IF;
+  PERFORM id FROM users WHERE id IN (SELECT user_id FROM user_cards WHERE channel_id = cid)
+    ORDER BY id FOR UPDATE;
+  WITH rewards AS (
+    SELECT user_id, COUNT(*)::integer AS deleted_count, SUM(1 + COALESCE(star,0))::integer AS earned
+      FROM user_cards WHERE channel_id = cid GROUP BY user_id
+  ), grants AS (
+    SELECT r.*, (u.ticket_fragments + r.earned) / 3 AS tickets, (u.ticket_fragments + r.earned) % 3 AS remainder
+      FROM rewards r JOIN users u ON u.id = r.user_id
+  ), credited AS (
+    UPDATE users u SET ticket_fragments = g.remainder, bonus_free_draw_tickets = u.bonus_free_draw_tickets + g.tickets
+      FROM grants g WHERE u.id = g.user_id
+      RETURNING u.id AS user_id, g.deleted_count, g.earned AS fragments_earned,
+                g.tickets AS tickets_granted, g.remainder AS ticket_fragments
+  )
+  SELECT COALESCE(jsonb_agg(to_jsonb(credited) ORDER BY user_id), '[]'::jsonb) INTO holders FROM credited;
+  INSERT INTO asset_event_logs (user_id, asset_type, action, quantity, balance_after,
+                                source_type, source_id, reason, channel_id, metadata)
+    SELECT r.user_id, 'fragment', 'add', r.fragments_earned, r.ticket_fragments, 'card_delete_refund',
+           cid, 'streamer_card_fragment_compensation', cid,
+           jsonb_build_object('lifecycle_id',lifecycle,'tickets_granted',r.tickets_granted)
+      FROM jsonb_to_recordset(holders) AS r(user_id text, fragments_earned int, ticket_fragments int, tickets_granted int);
+  INSERT INTO asset_event_logs (user_id, asset_type, action, quantity, source_type, source_id, reason,
+                               card_id, channel_id, serial_number, star, item_id)
+    SELECT uc.user_id, event.asset, 'delete', 1, 'streamer_delete', cid, event.reason,
+           uc.id, uc.channel_id, uc.serial_number, uc.star, event.item_id
+      FROM user_cards uc CROSS JOIN LATERAL (VALUES
+        ('card', 'streamer_card_delete', NULL::integer),
+        ('cosmetic', 'streamer_card_equipped_cosmetic_delete', uc.border_item_id),
+        ('cosmetic', 'streamer_card_equipped_cosmetic_delete', uc.name_effect_item_id)
+      ) AS event(asset, reason, item_id)
+      WHERE uc.channel_id = cid AND (event.asset = 'card' OR event.item_id IS NOT NULL);
+  DELETE FROM user_cards WHERE channel_id = cid;
+  GET DIAGNOSTICS removed = ROW_COUNT;
+  IF removed <> (SELECT COALESCE(SUM((r->>'deleted_count')::int),0) FROM jsonb_array_elements(holders) r) THEN
+    RAISE EXCEPTION 'CARD_SETTLEMENT_MISMATCH';
+  END IF;
+  IF prevent_registration THEN
+    INSERT INTO streamer_registration_blocks(channel_id, reason, blocked_by)
+      VALUES(cid, block_reason, actor_id) ON CONFLICT(channel_id)
+      DO UPDATE SET reason = EXCLUDED.reason, blocked_by = EXCLUDED.blocked_by;
+  END IF;
+  DELETE FROM streamers WHERE channel_id = cid;
+  RETURN jsonb_build_object('already_settled', FALSE, 'users', holders);
+END;
+$$;
+
+DROP FUNCTION IF EXISTS fuse_card_atomic(TEXT,TEXT,INTEGER);
 CREATE OR REPLACE FUNCTION fuse_card_atomic_v2(p_user_id TEXT, p_channel_id TEXT, p_star INTEGER, p_materials JSONB)
 RETURNS TEXT AS $$
 DECLARE
@@ -1819,15 +1493,13 @@ BEGIN
   result_star := p_star + gain;
   IF result_star > 5 THEN RETURN 'EXCEEDS_MAX_STAR'; END IF;
 
-  PERFORM pg_advisory_xact_lock(hashtext('fuse_card:' || p_user_id || ':' || p_channel_id));
+  PERFORM pg_advisory_xact_lock(hashtext('economy:streamer-card:' || p_channel_id));
+  PERFORM channel_id FROM streamers WHERE channel_id = p_channel_id FOR UPDATE;
 
   SELECT id INTO target_id
     FROM user_cards
    WHERE user_id = p_user_id AND channel_id = p_channel_id AND COALESCE(star, 0) = p_star
-     AND NOT EXISTS (
-       SELECT 1 FROM market_listings ml
-        WHERE ml.user_card_id = user_cards.id AND ml.status = 'PENDING'
-     )
+     AND NOT COALESCE(is_locked, FALSE)
    ORDER BY id ASC
    LIMIT 1
    FOR UPDATE;
@@ -1845,10 +1517,7 @@ BEGIN
          WHERE user_id = p_user_id AND channel_id = p_channel_id AND COALESCE(star, 0) = material_star
            AND id <> target_id
            AND NOT (id = ANY(material_ids))
-           AND NOT EXISTS (
-             SELECT 1 FROM market_listings ml
-              WHERE ml.user_card_id = user_cards.id AND ml.status = 'PENDING'
-           )
+           AND NOT COALESCE(is_locked, FALSE)
          ORDER BY id ASC
          LIMIT material_count
          FOR UPDATE
@@ -1862,7 +1531,13 @@ BEGIN
 
   IF COALESCE(array_length(material_ids, 1), 0) = 0 THEN RETURN 'NO_FODDER'; END IF;
 
-  UPDATE user_cards SET star = result_star WHERE id = target_id;
+  INSERT INTO user_cosmetics(user_id, item_id, quantity)
+    SELECT p_user_id, item_id, COUNT(*)::int FROM user_cards uc
+    CROSS JOIN LATERAL (VALUES (uc.border_item_id), (uc.name_effect_item_id)) AS items(item_id)
+    WHERE (uc.id = target_id OR uc.id = ANY(material_ids)) AND item_id IS NOT NULL
+    GROUP BY item_id
+    ON CONFLICT(user_id,item_id) DO UPDATE SET quantity = user_cosmetics.quantity + EXCLUDED.quantity;
+  UPDATE user_cards SET border_item_id = NULL, name_effect_item_id = NULL, star = result_star WHERE id = target_id;
   DELETE FROM user_cards WHERE id = ANY(material_ids);
   RETURN 'OK';
 END;
@@ -1928,10 +1603,6 @@ BEGIN
     SELECT name_effect_item_id INTO current_item FROM user_cards WHERE id = p_card_id AND user_id = p_user_id FOR UPDATE;
   END IF;
   IF NOT FOUND THEN RETURN 'CARD_NOT_FOUND'; END IF;
-  IF EXISTS (
-    SELECT 1 FROM market_listings
-     WHERE user_card_id = p_card_id AND status = 'PENDING'
-  ) THEN RETURN 'CARD_IN_MARKET'; END IF;
   IF current_item = p_item_id THEN RETURN 'OK'; END IF;
 
   SELECT COALESCE(quantity, 0) INTO available
@@ -1975,10 +1646,6 @@ BEGIN
     SELECT name_effect_item_id INTO current_item FROM user_cards WHERE id = p_card_id AND user_id = p_user_id FOR UPDATE;
   END IF;
   IF NOT FOUND THEN RETURN 'CARD_NOT_FOUND'; END IF;
-  IF EXISTS (
-    SELECT 1 FROM market_listings
-     WHERE user_card_id = p_card_id AND status = 'PENDING'
-  ) THEN RETURN 'CARD_IN_MARKET'; END IF;
   IF current_item IS NULL THEN RETURN 'OK'; END IF;
 
   INSERT INTO user_cosmetics (user_id, item_id, quantity)
@@ -2001,50 +1668,10 @@ $$ LANGUAGE plpgsql;
 DROP FUNCTION IF EXISTS public.get_user_rankings(INTEGER);
 DROP FUNCTION IF EXISTS public.get_user_rankings(INTEGER, TEXT);
 
-CREATE OR REPLACE FUNCTION get_user_rankings(p_limit INTEGER)
-RETURNS TABLE (
-  id TEXT, username TEXT, avatar_url TEXT, role TEXT, point BIGINT,
-  last_free_draw TIMESTAMPTZ, banned_until TIMESTAMPTZ, status_message TEXT, created_at TIMESTAMPTZ,
-  card_count BIGINT, total_asset BIGINT
-) AS $$
-  -- 카드 가치는 별(0~5성) 배수(1 + star*0.8)를 반영하여 합산
-  SELECT u.id, u.username, u.avatar_url, u.role, u.point,
-         u.last_free_draw, u.banned_until, u.status_message, u.created_at,
-         COUNT(uc.id) AS card_count,
-         (u.point + COALESCE(SUM(s.base_value * (1 + COALESCE(uc.star, 0) * 0.8)), 0))::BIGINT AS total_asset
-    FROM users u
-    LEFT JOIN user_cards uc ON uc.user_id = u.id
-    LEFT JOIN streamers s ON s.channel_id = uc.channel_id
-   GROUP BY u.id
-   ORDER BY total_asset DESC
-   LIMIT p_limit;
-$$ LANGUAGE sql;
+DROP FUNCTION IF EXISTS get_user_rankings(INTEGER);
 
 -- [추가] 검색어 대응 및 전체 랭킹 인덱스(rank)를 포함하는 오버로딩 유저 랭킹 RPC
-CREATE OR REPLACE FUNCTION get_user_rankings(p_limit INTEGER, p_keyword TEXT)
-RETURNS TABLE (
-  id TEXT, username TEXT, avatar_url TEXT, role TEXT, point BIGINT,
-  last_free_draw TIMESTAMPTZ, banned_until TIMESTAMPTZ, status_message TEXT, created_at TIMESTAMPTZ,
-  card_count BIGINT, total_asset BIGINT, rank BIGINT
-) AS $$
-  WITH RankedUsers AS (
-    SELECT u.id, u.username, u.avatar_url, u.role, u.point,
-           u.last_free_draw, u.banned_until, u.status_message, u.created_at,
-           COUNT(uc.id) AS card_count,
-           (u.point + COALESCE(SUM(s.base_value * (1 + COALESCE(uc.star, 0) * 0.8)), 0))::BIGINT AS total_asset,
-           ROW_NUMBER() OVER (
-             ORDER BY (u.point + COALESCE(SUM(s.base_value * (1 + COALESCE(uc.star, 0) * 0.8)), 0)) DESC
-           )::BIGINT AS rank
-      FROM users u
-      LEFT JOIN user_cards uc ON uc.user_id = u.id
-      LEFT JOIN streamers s ON s.channel_id = uc.channel_id
-     GROUP BY u.id
-  )
-  SELECT * FROM RankedUsers
-   WHERE (p_keyword = '' OR username ILIKE '%' || p_keyword || '%')
-   ORDER BY total_asset DESC
-   LIMIT p_limit;
-$$ LANGUAGE sql;
+DROP FUNCTION IF EXISTS get_user_rankings(INTEGER, TEXT);
 
 -- 여러 백엔드 인스턴스에서 동일 스케줄러가 중복 실행되지 않도록 system_configs를 lease 저장소로 사용
 CREATE OR REPLACE FUNCTION try_acquire_scheduler_lock(p_key TEXT, p_token TEXT, p_expires_at TIMESTAMPTZ)
@@ -2115,6 +1742,12 @@ BEGIN
   max_free_tickets := GREATEST(COALESCE(p_max_free_tickets, 1), 1);
   interval_seconds := GREATEST(COALESCE(p_interval_hours, 1), 0.0001) * 3600;
 
+  PERFORM pg_advisory_xact_lock(hashtext('economy:streamer-card:' || p_channel_id));
+  PERFORM channel_id FROM streamers WHERE channel_id = p_channel_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT FALSE, 'CHANNEL_NOT_FOUND', NULL::INTEGER, NULL::INTEGER, FALSE, NULL::BIGINT, NULL::INTEGER, NULL::INTEGER, NULL::TEXT;
+    RETURN;
+  END IF;
   SELECT * INTO u FROM users WHERE id = p_user_id FOR UPDATE;
   IF NOT FOUND THEN
     RETURN QUERY SELECT FALSE, 'USER_NOT_FOUND', NULL::INTEGER, NULL::INTEGER, FALSE, NULL::BIGINT, NULL::INTEGER, NULL::INTEGER, NULL::TEXT;
@@ -2419,112 +2052,9 @@ CREATE INDEX IF NOT EXISTS idx_market_bids_listing ON market_bids(listing_id, am
 CREATE INDEX IF NOT EXISTS idx_market_bids_bidder_listing ON market_bids(bidder_id, listing_id);
 
 DROP FUNCTION IF EXISTS cancel_market_listing_atomic(INTEGER, TEXT);
-CREATE OR REPLACE FUNCTION cancel_market_listing_atomic(p_listing_id INTEGER, p_seller_id TEXT)
-RETURNS JSONB AS $$
-DECLARE
-  listing market_listings%ROWTYPE;
-BEGIN
-  -- 입찰 RPC와 같은 경매별 잠금을 사용해 입찰과 취소가 동시에 통과하지 못하게 합니다.
-  PERFORM pg_advisory_xact_lock(hashtext('market_bid:' || p_listing_id::TEXT));
-
-  SELECT * INTO listing
-    FROM market_listings
-   WHERE id = p_listing_id
-   FOR UPDATE;
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'NOT_FOUND');
-  END IF;
-  IF listing.seller_id <> p_seller_id THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'FORBIDDEN');
-  END IF;
-  IF listing.status <> 'PENDING' THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'NOT_PENDING');
-  END IF;
-  IF listing.listing_type = 'auction'
-     AND EXISTS (SELECT 1 FROM market_bids WHERE listing_id = p_listing_id) THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'AUCTION_HAS_BIDS');
-  END IF;
-
-  UPDATE market_listings
-     SET status = 'CANCELLED',
-         pending_user_card_id = NULL,
-         current_bidder_id = NULL,
-         bid_reserved = 0,
-         updated_at = NOW()
-   WHERE id = p_listing_id
-     AND seller_id = p_seller_id
-     AND status = 'PENDING';
-
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'NOT_PENDING');
-  END IF;
-  RETURN jsonb_build_object('ok', true, 'reason', 'OK');
-END;
-$$ LANGUAGE plpgsql;
 
 DROP FUNCTION IF EXISTS place_market_bid_atomic(INTEGER, TEXT, INTEGER);
-CREATE OR REPLACE FUNCTION place_market_bid_atomic(p_listing_id INTEGER, p_bidder_id TEXT, p_amount BIGINT)
-RETURNS JSONB AS $$
-DECLARE
-  listing market_listings%ROWTYPE;
-  bidder_point BIGINT;
-  previous_amount BIGINT;
-  min_bid BIGINT;
-  payable_now BIGINT;
-BEGIN
-  PERFORM pg_advisory_xact_lock(hashtext('market_bid:' || p_listing_id::TEXT));
-
-  SELECT * INTO listing FROM market_listings
-   WHERE id = p_listing_id AND status = 'PENDING' AND listing_type = 'auction'
-   FOR UPDATE;
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'NOT_FOUND_OR_NOT_AUCTION');
-  END IF;
-  IF listing.seller_id = p_bidder_id THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'CANNOT_BID_OWN_ITEM');
-  END IF;
-  IF listing.auction_ends_at IS NOT NULL AND listing.auction_ends_at <= NOW() THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'AUCTION_ENDED');
-  END IF;
-
-  min_bid := COALESCE(listing.starting_bid, listing.price, 0);
-
-  IF p_amount < min_bid THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'BID_TOO_LOW');
-  END IF;
-
-  SELECT amount INTO previous_amount
-    FROM market_bids
-   WHERE listing_id = p_listing_id AND bidder_id = p_bidder_id
-   ORDER BY id DESC
-   LIMIT 1;
-  payable_now := p_amount - COALESCE(previous_amount, 0);
-
-  SELECT point INTO bidder_point FROM users WHERE id = p_bidder_id FOR UPDATE;
-  IF bidder_point IS NULL OR (payable_now > 0 AND bidder_point < payable_now) THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'INSUFFICIENT_POINT');
-  END IF;
-
-  IF payable_now > 0 THEN
-    UPDATE users SET point = point - payable_now WHERE id = p_bidder_id;
-  ELSIF payable_now < 0 THEN
-    UPDATE users SET point = point + ABS(payable_now) WHERE id = p_bidder_id;
-  END IF;
-
-  INSERT INTO market_bids (listing_id, bidder_id, amount)
-  VALUES (p_listing_id, p_bidder_id, p_amount);
-
-  UPDATE market_listings
-     SET updated_at = NOW()
-   WHERE id = p_listing_id;
-
-  RETURN jsonb_build_object(
-    'ok', true,
-    'reason', 'OK',
-    'auction_ends_at', listing.auction_ends_at
-  );
-END;
-$$ LANGUAGE plpgsql;
+DROP FUNCTION IF EXISTS place_market_bid_atomic(INTEGER, TEXT, BIGINT);
 
 CREATE TABLE IF NOT EXISTS market_watches (
   id BIGSERIAL PRIMARY KEY,
@@ -2541,173 +2071,25 @@ CREATE INDEX IF NOT EXISTS idx_market_watches_card ON market_watches(channel_id,
 -- ============================================================
 -- 오픈마켓 원자적 구매를 위한 RPC 함수
 -- ============================================================
-CREATE OR REPLACE FUNCTION buy_market_item_atomic(p_listing_id INTEGER, p_buyer_id TEXT)
-RETURNS TEXT AS $$
+DROP FUNCTION IF EXISTS buy_market_item_atomic(INTEGER, TEXT);
+
+-- Legacy transactions remain available to the offline transition and server-side history.
+REVOKE ALL ON trades, market_listings, market_bids, market_watches, value_history FROM PUBLIC;
+DO $$
 DECLARE
-  listing market_listings%ROWTYPE;
-  s_point BIGINT;
-  b_point BIGINT;
-  calc_fee BIGINT;
-  calc_settled BIGINT;
-  reserved_amount BIGINT := 0;
-  payable_now BIGINT;
-  card_border_id INTEGER;
-  card_name_effect_id INTEGER;
-  bid_refund RECORD;
+  api_role text;
+  old_table text;
 BEGIN
-  -- 동시 거래 락 획득
-  PERFORM pg_advisory_xact_lock(hashtext('buy_market_item:' || p_listing_id::TEXT));
-
-  -- 매물 정보 조회 (FOR UPDATE로 잠금)
-  SELECT * INTO listing FROM market_listings WHERE id = p_listing_id AND status = 'PENDING' FOR UPDATE;
-  IF NOT FOUND THEN
-    RETURN 'NOT_FOUND_OR_NOT_PENDING';
-  END IF;
-
-  IF listing.seller_id = p_buyer_id THEN
-    RETURN 'CANNOT_BUY_OWN_ITEM';
-  END IF;
-
-  -- 구매자 포인트 조회 및 검증
-  SELECT point INTO b_point FROM users WHERE id = p_buyer_id FOR UPDATE;
-  IF b_point IS NULL THEN
-    RETURN 'BUYER_NOT_FOUND';
-  END IF;
-  SELECT amount INTO reserved_amount
-    FROM market_bids
-   WHERE listing_id = p_listing_id
-     AND bidder_id = p_buyer_id
-   ORDER BY id DESC
-   LIMIT 1;
-  reserved_amount := COALESCE(reserved_amount, CASE WHEN listing.current_bidder_id = p_buyer_id THEN COALESCE(listing.bid_reserved, 0) ELSE 0 END);
-  payable_now := GREATEST(listing.price - reserved_amount, 0);
-
-  IF b_point < payable_now THEN
-    RETURN 'INSUFFICIENT_POINT';
-  END IF;
-
-  -- 수수료 계산: 매물 등록 시 저장된 수수료율 사용
-  calc_fee := FLOOR(listing.price * (COALESCE(listing.fee_rate, 5)::NUMERIC / 100))::BIGINT;
-  calc_settled := listing.price - calc_fee;
-
-  -- 구매자 포인트 차감
-  UPDATE users SET point = point - payable_now WHERE id = p_buyer_id;
-
-  -- 즉시구매자가 이미 예약한 입찰금이 구매가보다 크면 차액 환불
-  IF reserved_amount > listing.price THEN
-    UPDATE users SET point = point + (reserved_amount - listing.price) WHERE id = p_buyer_id;
-  END IF;
-
-  -- 다른 입찰자의 최신 예약금 환불
-  FOR bid_refund IN
-    SELECT mb.bidder_id, mb.amount
-      FROM market_bids mb
-      JOIN (
-        SELECT bidder_id, MAX(id) AS id
-          FROM market_bids
-         WHERE listing_id = p_listing_id
-         GROUP BY bidder_id
-      ) latest ON latest.id = mb.id
-     WHERE mb.bidder_id <> p_buyer_id
-  LOOP
-    IF COALESCE(bid_refund.amount, 0) > 0 THEN
-      UPDATE users SET point = point + bid_refund.amount WHERE id = bid_refund.bidder_id;
-    END IF;
+  FOR api_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+    FOREACH old_table IN ARRAY ARRAY['user_asset_rankings', 'user_asset_ranking_cards'] LOOP
+      IF to_regclass('public.' || old_table) IS NOT NULL THEN
+        EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC, %I', old_table, api_role);
+      END IF;
+    END LOOP;
+    EXECUTE format('REVOKE ALL ON trades, market_listings, market_bids, market_watches, value_history FROM %I', api_role);
   END LOOP;
-
-  -- 기존 단일 입찰자 저장 방식으로 남은 예약금도 호환 환불
-  IF listing.current_bidder_id IS NOT NULL
-     AND listing.current_bidder_id <> p_buyer_id
-     AND COALESCE(listing.bid_reserved, 0) > 0
-     AND NOT EXISTS (SELECT 1 FROM market_bids mb WHERE mb.listing_id = p_listing_id) THEN
-    UPDATE users SET point = point + listing.bid_reserved WHERE id = listing.current_bidder_id;
-  END IF;
-
-  -- 판매자 포인트 가산
-  UPDATE users SET point = point + calc_settled WHERE id = listing.seller_id;
-
-  -- 매물 상태 업데이트
-  UPDATE market_listings
-     SET status = 'SOLD',
-         pending_user_card_id = NULL,
-         buyer_id = p_buyer_id,
-         current_bidder_id = NULL,
-         fee = calc_fee,
-         bid_reserved = 0,
-         settled_amount = calc_settled,
-         updated_at = NOW()
-   WHERE id = p_listing_id;
-
-  -- 거래 이력은 이후 카드 강화/삭제와 무관하게 체결 시점 상태를 유지해야 합니다.
-  INSERT INTO market_transaction_audit_logs
-    (audit_key, listing_id, event_type, related_user_id, seller_id, buyer_id, current_bidder_id,
-     user_card_id, channel_id, serial_number, star, price, status, listing_type, current_bid,
-     bid_reserved, fee, settled_amount, listing_created_at, listing_updated_at)
-  SELECT
-    'sold:' || ml.id,
-    ml.id,
-    'sold',
-    NULL,
-    ml.seller_id,
-    ml.buyer_id,
-    ml.current_bidder_id,
-    ml.user_card_id,
-    uc.channel_id,
-    uc.serial_number,
-    COALESCE(uc.star, 0),
-    ml.price,
-    ml.status,
-    ml.listing_type,
-    ml.current_bid,
-    ml.bid_reserved,
-    ml.fee,
-    ml.settled_amount,
-    ml.created_at,
-    ml.updated_at
-  FROM market_listings ml
-  JOIN user_cards uc ON uc.id = ml.user_card_id
-  WHERE ml.id = p_listing_id
-  ON CONFLICT DO NOTHING;
-
-  -- 카드 소유권 이전 및 코스메틱 처리 분기
-  IF listing.with_cosmetics THEN
-    -- 코스메틱 정보를 유지한 채 소유권만 이전
-    UPDATE user_cards
-       SET user_id = p_buyer_id
-     WHERE id = listing.user_card_id;
-  ELSE
-    -- 코스메틱 정보를 해제하고 판매자 계정으로 반환 처리
-    SELECT border_item_id, name_effect_item_id INTO card_border_id, card_name_effect_id 
-      FROM user_cards 
-     WHERE id = listing.user_card_id;
-
-    IF card_border_id IS NOT NULL THEN
-      INSERT INTO user_cosmetics (user_id, item_id, quantity)
-      VALUES (listing.seller_id, card_border_id, 1)
-      ON CONFLICT (user_id, item_id)
-      DO UPDATE SET quantity = user_cosmetics.quantity + 1;
-    END IF;
-
-    IF card_name_effect_id IS NOT NULL THEN
-      INSERT INTO user_cosmetics (user_id, item_id, quantity)
-      VALUES (listing.seller_id, card_name_effect_id, 1)
-      ON CONFLICT (user_id, item_id)
-      DO UPDATE SET quantity = user_cosmetics.quantity + 1;
-    END IF;
-
-    UPDATE user_cards
-       SET user_id = p_buyer_id,
-           border_item_id = NULL,
-           name_effect_item_id = NULL
-     WHERE id = listing.user_card_id;
-  END IF;
-
-  RETURN 'OK';
-EXCEPTION
-  WHEN OTHERS THEN
-    RETURN 'FAILED:' || SQLERRM;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 -- Supabase/PostgREST를 통해 직접 호출되면 임의 포인트·티켓·자산 변경이 가능한 서버 전용 RPC입니다.
 -- PostgreSQL 함수의 기본 PUBLIC EXECUTE를 회수하고, Supabase 역할이 존재할 때 service_role에만 허용합니다.
@@ -2730,15 +2112,9 @@ DECLARE
     'add_bonus_free_draw_tickets(text,integer)',
     'claim_tutorial_gacha_ticket(text,text)',
     'delete_user_account(text)',
-    'increment_streamer_broadcast(text)',
-    'increment_streamer_chat(text,integer)',
-    'bulk_increment_streamer_chat(jsonb)',
-    'decrement_streamer_chat(text,integer)',
-    'increment_streamer_minutes(text,integer)',
     'bulk_apply_streamer_schedule(jsonb)',
-    'finalize_trade(integer,text)',
-    'sell_cards_atomic(text,jsonb)',
-    'fuse_card_atomic(text,text,integer)',
+    'sell_cards_atomic(text,text,text,jsonb)',
+    'settle_streamer_card_deletion(text,text,boolean,text,text)',
     'fuse_card_atomic_v2(text,text,integer,jsonb)',
     'buy_shop_item_atomic(text,integer)',
     'equip_cosmetic_atomic(text,integer,integer)',
@@ -2746,10 +2122,7 @@ DECLARE
     'try_acquire_scheduler_lock(text,text,timestamp with time zone)',
     'draw_card_atomic(text,text,integer,timestamp with time zone,timestamp with time zone,integer,double precision)',
     'redeem_coupon_atomic(integer,text)',
-    'release_scheduler_lock(text,text)',
-    'cancel_market_listing_atomic(integer,text)',
-    'place_market_bid_atomic(integer,text,bigint)',
-    'buy_market_item_atomic(integer,text)'
+    'release_scheduler_lock(text,text)'
   ];
 BEGIN
   FOREACH function_signature IN ARRAY secured_functions LOOP

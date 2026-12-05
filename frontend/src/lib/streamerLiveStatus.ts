@@ -19,7 +19,7 @@ type LiveStatusChange = {
   is_active?: unknown;
 };
 
-type RankingRealtimeDetail = {
+type LiveRealtimeDetail = {
   scope?: string;
   affects?: string[];
   live_statuses?: LiveStatusChange[];
@@ -142,8 +142,8 @@ const scheduleLiveStatusRefresh = (delay = 0) => {
   }, delay);
 };
 
-const handleRankingUpdate = (event: Event) => {
-  const detail = (event as CustomEvent<RankingRealtimeDetail | null>).detail;
+const handleLiveUpdate = (event: Event) => {
+  const detail = (event as CustomEvent<LiveRealtimeDetail | null>).detail;
   const changes = normalizeStatusChanges(detail?.live_statuses);
   const changedEntries = Object.entries(changes);
 
@@ -178,7 +178,7 @@ const startLiveStatusSync = () => {
   if (liveStatusSyncStarted || typeof window === 'undefined') return;
   liveStatusSyncStarted = true;
 
-  window.addEventListener('chikapo:ranking-updated', handleRankingUpdate);
+  window.addEventListener('chikapo:live-updated', handleLiveUpdate);
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('focus', handleWindowFocus);
 
@@ -192,7 +192,7 @@ const stopLiveStatusSync = () => {
   if (!liveStatusSyncStarted || typeof window === 'undefined') return;
   liveStatusSyncStarted = false;
 
-  window.removeEventListener('chikapo:ranking-updated', handleRankingUpdate);
+  window.removeEventListener('chikapo:live-updated', handleLiveUpdate);
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   window.removeEventListener('focus', handleWindowFocus);
 

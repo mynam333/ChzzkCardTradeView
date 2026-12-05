@@ -12,16 +12,12 @@ const start = async () => {
     { getRuntimeStats },
     { setRuntimeStatsProvider, startRuntimeStatsLogging },
     { initVapid, startPushNotificationScheduler },
-    { startMarketSettlementScheduler },
-    { startUserRankingSnapshotScheduler }
   ] = await Promise.all([
     import('../services/db'),
     import('../repositories'),
     import('../services/runtimeStats'),
     import('../services/fileLogger'),
     import('../controllers/pushController'),
-    import('../cron/marketScheduler'),
-    import('../controllers/playController')
   ]);
 
   setRuntimeStatsProvider(getRuntimeStats);
@@ -31,9 +27,7 @@ const start = async () => {
   await initDatabaseConnection();
   initRepositories();
   startPushNotificationScheduler();
-  startMarketSettlementScheduler();
-  startUserRankingSnapshotScheduler();
-  console.log('[SchedulerWorker] 푸시/마켓/랭킹 스냅샷 스케줄러 worker가 시작되었습니다.');
+  console.log('[SchedulerWorker] 푸시 스케줄러 worker가 시작되었습니다.');
 };
 
 start().catch((err: any) => {

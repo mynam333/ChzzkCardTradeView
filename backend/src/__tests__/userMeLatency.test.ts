@@ -12,7 +12,6 @@ vi.mock('../repositories', () => ({
 vi.mock('../services/chzzkService', () => ({ getValidUserAccessToken: mocks.getToken }));
 vi.mock('../services/subscriptionTitleService', () => ({ syncUserSubscriptionTitles: mocks.subscriptionSync }));
 vi.mock('../services/achievementService', () => ({ recordAchievementEvent: mocks.achievement }));
-vi.mock('../controllers/tradeController', () => ({}));
 
 import { getUserMe } from '../controllers/playController';
 
@@ -23,7 +22,7 @@ describe('session response latency', () => {
     mocks.getToken.mockReturnValue(new Promise(resolve => { releaseToken = resolve; }));
     mocks.subscriptionSync.mockReturnValue(new Promise<void>(resolve => { releaseTitles = resolve; }));
     mocks.findById.mockResolvedValue({ ...mocks.user });
-    mocks.syncTickets.mockResolvedValue({ ...mocks.user, free_draw_tickets: 2, bonus_free_draw_tickets: 3 });
+    mocks.syncTickets.mockResolvedValue({ ...mocks.user, free_draw_tickets: 2, bonus_free_draw_tickets: 3, ticket_fragments: 2 });
     mocks.achievement.mockResolvedValue(undefined);
     const json = vi.fn();
     const response = { status: vi.fn().mockReturnThis(), json };
@@ -32,7 +31,7 @@ describe('session response latency', () => {
       expect(response.status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith(expect.objectContaining({
         username: 'stored profile', avatarUrl: '/stored.png', point: 1000,
-        freeDrawTickets: 2, bonusFreeDrawTickets: 3,
+        freeDrawTickets: 2, bonusFreeDrawTickets: 3, ticketFragments: 2,
         ownedTitles: [{ id: 1, is_equipped: true, name: 'stored title' }]
       }));
       expect(mocks.getToken).toHaveBeenCalledOnce();

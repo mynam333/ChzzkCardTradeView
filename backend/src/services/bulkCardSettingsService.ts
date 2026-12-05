@@ -1,5 +1,4 @@
 import type {
-  IMarketRepository,
   IUserCardRepository,
   UserCardBulkSetting,
   UserCardBulkSettingUpdate
@@ -18,7 +17,6 @@ export interface BulkCardSettingsResult {
 
 interface BulkCardSettingsDependencies {
   userCardRepository: Pick<IUserCardRepository, 'updateVisibility' | 'setFavorite' | 'setLocked' | 'updateSettingsBulk'>;
-  marketRepository: Pick<IMarketRepository, 'findPendingCardIdsByUser'>;
 }
 
 const NON_FAVORITE_WRITE_CONCURRENCY = 10;
@@ -28,10 +26,8 @@ const applyUpdate = async (
   setting: BulkCardSetting,
   update: BulkCardSettingUpdate,
   dependencies: BulkCardSettingsDependencies,
-  pendingMarketCardIds: ReadonlySet<number>
 ) => {
   if (setting === 'locked') {
-    if (update.value && pendingMarketCardIds.has(update.card_id)) return false;
     return dependencies.userCardRepository.setLocked(userId, update.card_id, update.value);
   }
   if (setting === 'favorite') {
@@ -50,15 +46,11 @@ export const applyBulkCardSettings = async (
   updates: readonly BulkCardSettingUpdate[],
   dependencies: BulkCardSettingsDependencies
 ): Promise<BulkCardSettingsResult> => {
-  const pendingMarketCardIds = setting === 'locked' && updates.some((update) => update.value)
-    ? new Set(await dependencies.marketRepository.findPendingCardIdsByUser(userId))
-    : new Set<number>();
   const concurrency = setting === 'favorite' ? 1 : NON_FAVORITE_WRITE_CONCURRENCY;
-  const eligibleUpdates = updates.filter((update) => !(setting === 'locked' && update.value && pendingMarketCardIds.has(update.card_id)));
 
   if (dependencies.userCardRepository.updateSettingsBulk) {
     try {
-      const updatedIds = new Set(await dependencies.userCardRepository.updateSettingsBulk(userId, setting, eligibleUpdates));
+      const updatedIds = new Set(await dependencies.userCardRepository.updateSettingsBulk(userId, setting, updates));
       const succeededIds: number[] = [];
       const failedIds: number[] = [];
       for (const update of updates) {
@@ -71,15 +63,13 @@ export const applyBulkCardSettings = async (
   }
 
   const succeededIds: number[] = [];
-  const failedIds = updates
-    .filter((update) => setting === 'locked' && update.value && pendingMarketCardIds.has(update.card_id))
-    .map((update) => update.card_id);
+  const failedIds: number[] = [];
 
-  for (let offset = 0; offset < eligibleUpdates.length; offset += concurrency) {
-    const batch = eligibleUpdates.slice(offset, offset + concurrency);
+  for (let offset = 0; offset < updates.length; offset += concurrency) {
+    const batch = updates.slice(offset, offset + concurrency);
     const results = await Promise.all(batch.map(async (update) => {
       try {
-        const ok = await applyUpdate(userId, setting, update, dependencies, pendingMarketCardIds);
+        const ok = await applyUpdate(userId, setting, update, dependencies);
         return { cardId: update.card_id, ok };
       } catch {
         return { cardId: update.card_id, ok: false };

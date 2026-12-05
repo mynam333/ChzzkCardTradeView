@@ -57,7 +57,7 @@ vi.mock('../services/puzzleImageExclusionService', () => {
   };
 });
 
-import { abandonMinigameSession, checkMinigameRoundAnswer, getActiveMinigameSession, getCardImageUrl, getDailyMinigame, getMinigameStatus, startMinigame, startMinigameRound, submitMinigameResult } from '../controllers/minigameController';
+import { abandonMinigameSession, checkMinigameRoundAnswer, getActiveMinigameSession, getCardImageUrl, getDailyMinigame, getMinigameStatus, startMinigame, submitMinigameResult } from '../controllers/minigameController';
 import { minigameRepository, streamerRepository, systemConfigRepository, userRepository } from '../repositories';
 import { openMinigameImageReference } from '../services/minigameImageToken';
 import { getPuzzleExcludedImageKeys } from '../services/puzzleImageExclusionService';
@@ -108,25 +108,7 @@ const authoritativeMatchPairs = Array.from({ length: 6 }, (_, pair) => ({
   first_card_id: `card-${pair}-0`,
   second_card_id: `card-${pair}-1`
 }));
-const affectedRewardMinigameTypes = ['quiz', 'puzzle', 'match', 'value_duel', 'crop_detective'] as const;
-
-const valueDuelRounds = Array.from({ length: 5 }, (_, round) => ({
-  round,
-  left: {
-    channel_id: `left-${round}`,
-    name: `왼쪽 ${round}`,
-    image_url: `https://example.com/left-${round}.png`,
-    star: 0,
-    base_value: 1000 + round
-  },
-  right: {
-    channel_id: `right-${round}`,
-    name: `오른쪽 ${round}`,
-    image_url: `https://example.com/right-${round}.png`,
-    star: 0,
-    base_value: 900 + round
-  }
-}));
+const affectedRewardMinigameTypes = ['quiz', 'puzzle', 'match', 'crop_detective'] as const;
 
 const cropDetectiveRounds = Array.from({ length: 5 }, (_, round) => ({
   round,
@@ -491,12 +473,6 @@ describe('round-based minigames', () => {
       answers: quizRounds.map((round) => ({ round: round.round, selected_channel_id: round.answer_channel_id }))
     },
     {
-      gameType: 'value_duel',
-      sessionId: 'practice-value-duel-session',
-      rounds: valueDuelRounds,
-      answers: valueDuelRounds.map((round) => ({ round: round.round, selected_channel_id: round.left.channel_id }))
-    },
-    {
       gameType: 'crop_detective',
       sessionId: 'practice-crop-session',
       rounds: cropDetectiveRounds,
@@ -591,36 +567,6 @@ describe('round-based minigames', () => {
     }));
   });
 
-  it('returns immediate round feedback without completing the session', async () => {
-    findSessionById.mockResolvedValue({
-      id: 'value-duel-session',
-      user_id: 'user-1',
-      game_type: 'value_duel',
-      status: 'STARTED',
-      target_data: JSON.stringify({ practice_mode: true, rounds: valueDuelRounds }),
-      created_at: new Date(Date.now() - 10_000).toISOString()
-    });
-
-    const request = {
-      user: { id: 'user-1' },
-      body: {
-        session_id: 'value-duel-session',
-        payload: { round: 0, selected_channel_id: 'left-0' }
-      }
-    } as AuthenticatedRequest;
-    const response = createResponse();
-
-    await checkMinigameRoundAnswer(request, response);
-
-    expect(completeSession).not.toHaveBeenCalled();
-    expect(response.status).toHaveBeenCalledWith(200);
-    expect(response.json).toHaveBeenCalledWith(expect.objectContaining({
-      success: true,
-      correct: true,
-      correct_channel_ids: ['left-0']
-    }));
-  });
-
   it('locks a paid round choice before revealing whether it is correct', async () => {
     const session = {
       id: 'paid-quiz-session',
@@ -679,124 +625,6 @@ describe('round-based minigames', () => {
     const responseBody = vi.mocked(response.json).mock.calls[0][0] as any;
     expect(responseBody.next_round.image_url).toMatch(/^minigame-image:v1:/);
     expect(responseBody.next_round.image_url).not.toContain('quiz-answer-1');
-  });
-
-  it('keeps the next paid value-duel round undisclosed and unarmed until the player continues', async () => {
-    const currentDeadline = new Date(Date.now() + 5_000).toISOString();
-    const session = {
-      id: 'paid-value-duel-session',
-      user_id: 'user-1',
-      game_type: 'value_duel' as const,
-      status: 'STARTED' as const,
-      validation_version: 1,
-      target_data: JSON.stringify({ practice_mode: false, rounds: valueDuelRounds }),
-      progress_data: JSON.stringify({
-        round_outcomes: [],
-        round_deadline_at: currentDeadline,
-        round_started_round: 0
-      }),
-      progress_revision: 0,
-      created_at: new Date(Date.now() - 10_000).toISOString()
-    };
-    findSessionById.mockResolvedValue(session);
-    recordRoundOutcome.mockResolvedValue({
-      ok: true,
-      duplicate: false,
-      session: {
-        ...session,
-        progress_data: JSON.stringify({
-          round_outcomes: [{ round: 0, selected_channel_id: 'left-0' }],
-          round_deadline_at: null,
-          round_started_round: null
-        }),
-        progress_revision: 1
-      }
-    });
-    const response = createResponse();
-
-    await checkMinigameRoundAnswer({
-      user: { id: 'user-1' },
-      body: {
-        session_id: session.id,
-        payload: { round: 0, selected_channel_id: 'left-0' }
-      }
-    } as AuthenticatedRequest, response);
-
-    expect(recordRoundOutcome).toHaveBeenCalledWith(
-      session.id,
-      'user-1',
-      0,
-      'left-0',
-      null
-    );
-    expect(response.status).toHaveBeenCalledWith(200);
-    expect(response.json).toHaveBeenCalledWith(expect.objectContaining({
-      correct: true,
-      has_next_round: true,
-      next_round: null,
-      next_round_deadline_at: null,
-      server_now: expect.any(String)
-    }));
-  });
-
-  it('atomically starts and reveals the requested paid value-duel round', async () => {
-    const deadline = new Date(Date.now() + 12_000).toISOString();
-    const session = {
-      id: 'paid-value-duel-round-start',
-      user_id: 'user-1',
-      game_type: 'value_duel' as const,
-      status: 'STARTED' as const,
-      ticket_spent_type: 'BASE' as const,
-      validation_version: 1,
-      target_data: JSON.stringify({ practice_mode: false, rounds: valueDuelRounds }),
-      progress_data: JSON.stringify({
-        round_outcomes: [{ round: 0, selected_channel_id: 'left-0' }],
-        round_deadline_at: null,
-        round_started_round: null
-      }),
-      progress_revision: 1,
-      created_at: new Date(Date.now() - 10_000).toISOString()
-    };
-    findSessionById.mockResolvedValue(session);
-    armRoundDeadline.mockResolvedValue({
-      ok: true,
-      armedNow: true,
-      session: {
-        ...session,
-        progress_data: JSON.stringify({
-          round_outcomes: [{ round: 0, selected_channel_id: 'left-0' }],
-          round_deadline_at: deadline,
-          round_started_round: 1
-        }),
-        progress_revision: 2
-      }
-    });
-    const response = createResponse();
-
-    await startMinigameRound({
-      user: { id: 'user-1' },
-      body: { session_id: session.id, round: 1 }
-    } as AuthenticatedRequest, response);
-
-    expect(armRoundDeadline).toHaveBeenCalledWith(
-      session.id,
-      'user-1',
-      1,
-      expect.any(String)
-    );
-    expect(response.status).toHaveBeenCalledWith(200);
-    expect(response.json).toHaveBeenCalledWith({
-      success: true,
-      round: 1,
-      round_data: {
-        round: 1,
-        left: expect.not.objectContaining({ base_value: expect.anything() }),
-        right: expect.not.objectContaining({ base_value: expect.anything() })
-      },
-      round_deadline_at: deadline,
-      server_now: expect.any(String),
-      total_rounds: 5
-    });
   });
 
   it('reveals the next paid crop round unarmed until its protected clue image is ready', async () => {
@@ -926,7 +754,6 @@ describe('round-based minigames', () => {
 
   it.each([
     { gameType: 'quiz', rounds: quizRounds },
-    { gameType: 'value_duel', rounds: valueDuelRounds },
     { gameType: 'crop_detective', rounds: cropDetectiveRounds }
   ] as const)(
     'closes a legacy paid $gameType session before returning a round-answer oracle',
@@ -1622,7 +1449,7 @@ describe('daily minigame selection', () => {
     expect(progress.round_deadline_at).toBe(body.game_data.round_deadline_at);
   });
 
-  it.each(['puzzle', 'crop_detective', 'value_duel'])('keeps %s practice-only even on its former daily date', async (gameType) => {
+  it.each(['puzzle', 'crop_detective'])('keeps %s practice-only even on its former daily date', async (gameType) => {
     vi.setSystemTime(new Date('2026-06-12T03:00:00.000Z'));
     const response = createResponse();
     await startMinigame({

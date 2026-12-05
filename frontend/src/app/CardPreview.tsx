@@ -19,7 +19,6 @@ type CardPreviewProps = {
   name?: string;
   serialNumber?: number;
   followerCount?: number;
-  value?: number;
   star?: number;
   statusLabel?: string;
   className?: string;
@@ -32,7 +31,6 @@ const CardShell: React.FC<CardPreviewProps> = ({
   name = '미리보기',
   serialNumber = 0,
   followerCount = 12345,
-  value = 67890,
   star = 0,
   statusLabel = 'PREVIEW',
   className
@@ -76,10 +74,6 @@ const CardShell: React.FC<CardPreviewProps> = ({
           {name}
         </CosmeticName>
         <p className="text-[8.5px] text-zinc-300 drop-shadow">{Number(followerCount || 0).toLocaleString('ko-KR')} 팔로워</p>
-        <div className="flex items-center justify-between border-t border-white/10 pt-1">
-          <span className="text-[8.5px] text-zinc-400">{star > 0 ? `${star}성 가치` : '시세 가치'}</span>
-          <span className="text-xs font-black text-emerald-400">{value.toLocaleString()} P</span>
-        </div>
       </div>
     </div>
   </div>

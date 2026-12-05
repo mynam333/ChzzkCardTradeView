@@ -25,7 +25,6 @@ import {
   isApiProcess,
   isAllInOneProcess,
   PROCESS_ROLE,
-  shouldRunMarketScheduler,
   shouldRunPushScheduler
 } from './services/processRole';
 
@@ -324,10 +323,6 @@ const startServer = async () => {
     }
     if (isApiProcess() || isAllInOneProcess()) {
       startChatAttachmentCleanupScheduler();
-    }
-    if (shouldRunMarketScheduler()) {
-      const { startMarketSettlementScheduler } = await import('./cron/marketScheduler');
-      startMarketSettlementScheduler(); // 오픈마켓 만료 경매 정산 크론 가동
     }
     if (isAllInOneProcess()) {
       const { startStreamerLiveStatusScheduler } = await import('./cron/streamerScheduler');

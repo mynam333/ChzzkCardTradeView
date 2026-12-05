@@ -235,7 +235,7 @@ export const EasterEggProvider: React.FC<{
                 </span>
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-base font-black">치카포 단말기 부팅 완료</h3>
+                    <h3 className="text-base font-black">치카포 Lite 단말기 부팅 완료</h3>
                     <span className="rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[9px] font-black text-teal-700 dark:border-teal-300/20 dark:bg-teal-400/10 dark:text-teal-100">
                       FUN MODE
                     </span>
@@ -340,7 +340,7 @@ export const EasterEggProvider: React.FC<{
               </div>
             </div>
             <p className="mt-3 text-[10px] font-bold leading-relaxed text-muted-foreground">
-              이 운세는 재미용이며 실제 카드 가치, 거래 결과, 가챠 결과와 관련이 없습니다.
+              이 운세는 재미용이며 실제 카드 뽑기 결과와 관련이 없습니다.
             </p>
           </div>
         </div>

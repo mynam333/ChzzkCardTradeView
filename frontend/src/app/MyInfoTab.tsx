@@ -49,7 +49,6 @@ interface UserCard {
     name: string;
     logo_url: string;
     custom_image_url: string | null;
-    base_value: number;
   };
 }
 
@@ -429,6 +428,7 @@ export const MyInfoTab: React.FC = () => {
     card: '카드',
     point: '포인트',
     cosmetic: '코스메틱',
+    fragment: '티켓 조각',
     ticket: '티켓',
     title: '칭호',
     unknown: '기타'
@@ -461,6 +461,7 @@ export const MyInfoTab: React.FC = () => {
     if (event.asset_type === 'cosmetic') {
       return event.item_name || (event.item_id ? `아이템 #${event.item_id}` : '코스메틱');
     }
+    if (event.asset_type === 'fragment') return `티켓 조각 ${Number(event.quantity ?? 0).toLocaleString()}개`;
     if (event.asset_type === 'ticket') {
       return `티켓 x${Number(event.quantity || 1).toLocaleString()}`;
     }
@@ -591,27 +592,28 @@ export const MyInfoTab: React.FC = () => {
     }
   };
 
-  const handleRequestOwnCardDeletion = async () => {
-    if (!user || deleteRequesting) return;
-    if (!window.confirm('본인 스트리머 카드 삭제 요청을 관리자에게 접수할까요? 접수 후 관리자가 확인하고 조치합니다.')) return;
-
+  const handleDeleteOwnCard = async () => {
+    if (deleteRequesting || myStreamer?.channel_id !== user.id || !myStreamer.lifecycle_id) return;
+    if (!window.confirm(`${myStreamer.name} 카드와 모든 보유자의 카드를 즉시 삭제할까요? 보유자는 카드 한 장당 별 수 + 1개의 조각을 받습니다. 삭제 후에는 본인만 채널을 다시 등록할 수 있습니다.`)) return;
     setDeleteRequesting(true);
     try {
-      const res = await apiFetch(`/cards/${user.id}/report`, {
-        method: 'POST',
-        body: JSON.stringify({
-          star: 0,
-          reason: '[본인 카드 삭제 요청] 스트리머 본인이 카드 및 관련 이미지 삭제를 요청했습니다.'
-        })
+      const res = await apiFetch('/streamers/me/card', {
+        method: 'DELETE',
+        body: JSON.stringify({ lifecycle_id: myStreamer.lifecycle_id })
       });
       const data = await res.json();
-      if (res.ok) {
-        toast('본인 카드 삭제 요청이 관리자에게 접수되었습니다.', 'success');
-      } else {
-        toast(data.message || '삭제 요청 접수에 실패했습니다.', res.status === 409 ? 'warning' : 'error');
+      if (!res.ok) {
+        toast(data.message || '카드를 삭제하지 못했습니다.', 'error');
+        await checkStreamerRegistration();
+        return;
       }
+      setMyStreamer(null);
+      setIsStreamer(false);
+      toast(data.message || '본인 카드를 삭제하고 보유자에게 조각을 지급했습니다.', 'success');
+      await Promise.all([fetchInventory(), refreshUserData()]);
     } catch {
-      toast('서버와의 통신 오류가 발생했습니다.', 'error');
+      toast('삭제 결과를 확인하지 못했습니다. 다시 확인해 주세요.', 'error');
+      await checkStreamerRegistration();
     } finally {
       setDeleteRequesting(false);
     }
@@ -804,7 +806,7 @@ export const MyInfoTab: React.FC = () => {
                         <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
                           {relation && <span>{relation}</span>}
                           {event.source_id && <span>출처 ID: {event.source_id}</span>}
-                          {event.balance_after != null && <span>잔액: {event.balance_after.toLocaleString()}P</span>}
+                          {event.balance_after != null && <span>{event.asset_type === 'fragment' ? `남는 조각 ${event.balance_after}개` : `잔액 ${event.balance_after.toLocaleString()}P`}</span>}
                         </div>
                         {(event.description || event.reason) && (
                           <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">{event.description || event.reason}</p>
@@ -897,7 +899,7 @@ export const MyInfoTab: React.FC = () => {
 
       <section data-tour="my-info-status" className="cute-surface rounded-[2rem] p-6 space-y-3">
         <h3 className="text-base font-bold flex items-center gap-2"><User className="h-4.5 w-4.5 text-primary" /> 프로필 상태 메시지</h3>
-        <p className="text-xs text-muted-foreground">랭킹과 프로필 공유 화면에 표시될 짧은 소개 문구입니다. 최대 80자까지 입력할 수 있습니다.</p>
+        <p className="text-xs text-muted-foreground">프로필 공유 화면에 표시될 짧은 소개 문구입니다. 최대 80자까지 입력할 수 있습니다.</p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <input
             value={statusMessage}
@@ -1058,18 +1060,18 @@ export const MyInfoTab: React.FC = () => {
           <div className="rounded-2xl border border-red-500/20 bg-red-500/5 p-3">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <p className="text-xs font-black text-red-500">본인 카드 삭제 요청</p>
+                <p className="text-xs font-black text-red-500">본인 카드 삭제</p>
                 <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                  본인 카드가 서비스에 노출되는 것을 원하지 않으면 관리자에게 삭제 검토를 요청할 수 있습니다.
+                  보유자 모두의 내 채널 카드가 잠금·별 등급과 관계없이 즉시 삭제됩니다. 보유자는 카드 한 장당 별 수 + 1개의 조각을 받으며 조각 3개마다 무료 뽑기권 1장을 받습니다. 삭제 후 본인만 다시 등록할 수 있습니다.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={handleRequestOwnCardDeletion}
-                disabled={deleteRequesting}
+                onClick={handleDeleteOwnCard}
+                disabled={deleteRequesting || myStreamer?.channel_id !== user.id || !myStreamer.lifecycle_id}
                 className="shrink-0 rounded-2xl bg-red-500 px-4 py-2 text-[11px] font-black text-white transition hover:bg-red-600 disabled:pointer-events-none disabled:opacity-50"
               >
-                {deleteRequesting ? '요청 접수 중...' : '삭제 요청 보내기'}
+                {deleteRequesting ? '삭제 중…' : '본인 카드 삭제'}
               </button>
             </div>
           </div>
@@ -1246,7 +1248,7 @@ export const MyInfoTab: React.FC = () => {
       <section data-tour="my-info-tutorial" className="cute-surface rounded-[2rem] p-6 space-y-4">
         <h3 className="text-base font-bold flex items-center gap-2"><Sparkles className="h-4.5 w-4.5 text-primary" /> 사이트 튜토리얼</h3>
         <p className="text-xs text-muted-foreground">
-          치카포의 메인, 상점, 보관함, 미니게임, 랭킹, 내 정보 기능을 대화형 안내로 다시 둘러볼 수 있습니다.
+          치카포 Lite의 메인, 상점, 보관함, 미니게임, 내 정보 기능을 대화형 안내로 다시 둘러볼 수 있습니다.
         </p>
         <button
           type="button"
@@ -1260,7 +1262,7 @@ export const MyInfoTab: React.FC = () => {
       {/* 유저 차단 관리 */}
       <section data-tour="my-info-blocks" className="cute-surface rounded-[2rem] p-6 space-y-4">
         <h3 className="text-base font-bold flex items-center gap-2"><Ban className="h-4.5 w-4.5 text-rose-500" /> 유저 차단 관리</h3>
-        <p className="text-xs text-muted-foreground">차단한 유저는 회원님에게 <strong className="text-foreground/80">교환 제안과 친구 신청을 보낼 수 없습니다.</strong></p>
+        <p className="text-xs text-muted-foreground">차단한 유저는 회원님에게 <strong className="text-foreground/80">친구 신청을 보낼 수 없습니다.</strong></p>
         <div className="flex gap-2">
           <input
             type="text"
@@ -1308,7 +1310,7 @@ export const MyInfoTab: React.FC = () => {
             <p className="text-xs leading-relaxed text-muted-foreground">
               회원 탈퇴 시 계정, 보유 카드, 코스메틱, 쿠폰 사용 기록, 차단 정보, 알림, 미니게임 기록 등 일반 서비스 데이터가 삭제됩니다.
               단, 감사·분쟁 대응·상대방 대화 보존에 필요한 기록은 처리방침에 따라 제한적으로 보관될 수 있습니다.
-              완료 후에는 복구할 수 없으며, 같은 치지직 계정으로 재가입하더라도 24시간 동안 오픈마켓·교환·보상 수령 등 상호작용이 제한됩니다.
+              완료 후에는 복구할 수 없으며, 같은 치지직 계정으로 재가입하더라도 24시간 동안 보상 수령 등 상호작용이 제한됩니다.
             </p>
           </div>
           <button
@@ -1325,11 +1327,11 @@ export const MyInfoTab: React.FC = () => {
             <div className="rounded-2xl bg-rose-500/10 p-3 text-[11px] leading-relaxed text-rose-600 dark:text-rose-200">
               <p className="font-black">탈퇴 전 확인해 주세요.</p>
               <p className="mt-1">
-                판매 중인 매물과 진행 중인 교환 정보도 정리됩니다. 구매 이력에서 회원님을 식별하는 정보는 제거되며,
+                구매 이력에서 회원님을 식별하는 정보는 제거되며,
                 탈퇴 직후 같은 세션으로는 서비스를 이용할 수 없습니다. 상대방의 1:1 톡방에는 대화 확인과 분쟁 대응에 필요한 내역이 남을 수 있습니다.
               </p>
               <p className="mt-1 font-black">
-                어뷰징 방지를 위해 탈퇴 후 같은 치지직 계정으로 재가입하더라도 24시간 동안 오픈마켓, 교환, 보상 수령 등 유저·경제 상호작용이 제한됩니다.
+                어뷰징 방지를 위해 탈퇴 후 같은 치지직 계정으로 재가입하더라도 24시간 동안 보상 수령 등 유저·경제 상호작용이 제한됩니다.
               </p>
             </div>
 
@@ -1470,7 +1472,7 @@ const PRIVACY_POLICY_CONTENT = `
 ## 1. 개인정보의 수집 및 이용 목적
 서비스는 네이버 치지직 간편 로그인 연동 기능을 통하여 원활한 게임 환경을 제공하기 위해 필요한 최소한의 개인정보를 수집 및 이용합니다.
 * **이용자 식별 및 로그인 연동**: 치지직 닉네임, 프로필 이미지, 고유 채널 ID를 통한 본인 인증, 로그인 세션 유지, 재가입 계정 식별
-* **게임 콘텐츠 서비스 제공**: 게임 내 획득 포인트 관리, 보유 카드 목록, 가챠 결과 저장, 카드 거래, 오픈마켓 거래, 경매 입찰 및 정산 이력 관리, 친구 관계 및 1:1 톡 제공
+* **게임 콘텐츠 서비스 제공**: 게임 내 획득 포인트 관리, 보유 카드 목록, 뽑기 결과 저장, 카드 강화 및 시스템 판매, 티켓 조각과 무료 뽑기권 지급, 친구 관계 및 1:1 톡 제공
 * **커뮤니케이션 기능 제공**: 친구 신청·수락·삭제, 1:1 메시지 송수신, 대화 내역 표시, 읽음 여부 표시, 친구 삭제 후 상대방 대화 내역 확인 제공
 * **거래 무결성 및 분쟁 대응**: 포인트 증감 원장, 거래 상대방, 거래·입찰·환불·쿠폰·상점 구매 등 포인트 변동 사유를 보관하여 오류 정정, 분쟁 확인, 계정 탈취 및 포인트 조작 의심 내역 조사에 활용
 * **신고·제재 및 부정 이용 방지**: 신고 접수 및 처리 결과 안내, 제재 이력 관리, 불량 이용자 차단, 악의적 트래픽 모니터링, 비정상 요청 제한, 어뷰징 거래 제어, 서비스 안정성 확보
@@ -1481,7 +1483,7 @@ const PRIVACY_POLICY_CONTENT = `
 ## 2. 수집하는 개인정보 항목
 서비스가 수집 및 저장하는 개인정보 항목은 다음과 같습니다. 일부 항목은 회원가입 시 항상 수집되는 정보가 아니라, 해당 기능 이용 과정에서 생성 또는 수집될 수 있습니다.
 * **로그인 연동 필수 항목**: 치지직 채널 ID, 닉네임, 프로필 이미지 URL
-* **게임 플레이 관련 정보**: 포인트 현황, 카드 보유 내역, 카드 교환 제안 및 거래 승인·거절 로그, 오픈마켓 등록·구매·판매·경매 입찰·정산·환불 내역, 쿠폰 사용 내역, 상점 구매 내역, 미니게임 보상 내역, 대표 카드, 상태 메시지, 칭호 및 코스메틱 보유·장착 내역
+* **게임 플레이 관련 정보**: 포인트 현황, 카드 보유 내역, 카드 강화·판매, 티켓 조각과 무료 뽑기권 지급 내역, 전환 이전의 교환·마켓·경매 정산 기록, 쿠폰 사용 내역, 상점 구매 내역, 미니게임 보상 내역, 대표 카드, 상태 메시지, 칭호 및 코스메틱 보유·장착 내역
 * **친구 관계 정보**: 친구 신청·수락·거절 내역, 친구 목록, 친구 추가·삭제 내역, 차단 목록
 * **커뮤니케이션 정보**: 1:1 톡 메시지 내용, 발신자 및 수신자 식별자, 채팅방 ID, 전송 일시, 읽음 여부, 채팅방 닫힘·삭제 상태
 * **신고 및 제재 정보**: 신고자 및 신고 대상 식별자, 신고 사유, 신고 내용, 처리 결과, 제재 사유, 제재 기간 및 만료 시각

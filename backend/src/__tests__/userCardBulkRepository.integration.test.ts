@@ -48,7 +48,7 @@ describe('SqliteUserCardRepository.updateSettingsBulk', () => {
     expect((db.prepare('SELECT is_hidden FROM user_cards WHERE id = ?').get(foreignId) as any).is_hidden).toBe(0);
   });
 
-  it('favorite 중간 해제 후 MAX+1 입력순을 보존하고 pending market 잠금을 재검사한다', async () => {
+  it('favorite 중간 해제 후 MAX+1 입력순을 보존하고 보유 카드 잠금을 일괄 적용한다', async () => {
     const first = seedCard('owner', 1);
     const highest = seedCard('owner', 2);
     const next = seedCard('owner', 3);
@@ -70,13 +70,11 @@ describe('SqliteUserCardRepository.updateSettingsBulk', () => {
       [pending, 7]
     ]);
 
-    db.prepare("INSERT INTO market_listings (seller_id, user_card_id, price, status) VALUES ('owner', ?, 100, 'PENDING')")
-      .run(pending);
     expect(await repository.updateSettingsBulk('owner', 'locked', [
       { card_id: next, value: true },
       { card_id: pending, value: true }
-    ])).toEqual([next]);
+    ])).toEqual([next, pending]);
     expect((db.prepare('SELECT is_locked FROM user_cards WHERE id = ?').get(next) as any).is_locked).toBe(1);
-    expect((db.prepare('SELECT is_locked FROM user_cards WHERE id = ?').get(pending) as any).is_locked).toBe(0);
+    expect((db.prepare('SELECT is_locked FROM user_cards WHERE id = ?').get(pending) as any).is_locked).toBe(1);
   });
 });

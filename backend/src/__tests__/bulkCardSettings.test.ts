@@ -8,24 +8,18 @@ const controllerMocks = vi.hoisted(() => ({
     setFavorite: vi.fn(),
     setLocked: vi.fn()
   },
-  marketRepository: {
-    findPendingCardIdsByUser: vi.fn()
-  },
   recordAchievementEvent: vi.fn(),
   clearUserCardsInFlight: vi.fn(),
-  scheduleUserRankingRefresh: vi.fn()
 }));
 
 vi.mock('../repositories', () => ({
   userCardRepository: controllerMocks.userCardRepository,
-  marketRepository: controllerMocks.marketRepository
 }));
 vi.mock('../services/achievementService', () => ({
   recordAchievementEvent: controllerMocks.recordAchievementEvent
 }));
 vi.mock('../controllers/playController', () => ({
   clearUserCardsInFlight: controllerMocks.clearUserCardsInFlight,
-  scheduleUserRankingRefresh: controllerMocks.scheduleUserRankingRefresh
 }));
 
 import { updateMyCardSettingsBulk } from '../controllers/bulkCardSettingsController';
@@ -60,7 +54,6 @@ describe('applyBulkCardSettings', () => {
         setFavorite: vi.fn(),
         setLocked: vi.fn()
       },
-      marketRepository: { findPendingCardIdsByUser: vi.fn() }
     } as any);
 
     expect(updateSettingsBulk).toHaveBeenCalledOnce();
@@ -70,7 +63,7 @@ describe('applyBulkCardSettings', () => {
     expect(result.failedIds).toEqual([199]);
   });
 
-  it('bulk fast path 앞에서도 마켓 대기 잠금 카드를 제외하고 실패 ID 순서를 보존한다', async () => {
+  it('여러 카드의 잠금 변경을 한 번에 전달한다', async () => {
     const updateSettingsBulk = vi.fn(async (_userId: string, _setting: string, entries: Array<{ card_id: number }>) =>
       entries.map((entry) => entry.card_id));
     const updates = [
@@ -86,16 +79,14 @@ describe('applyBulkCardSettings', () => {
         setFavorite: vi.fn(),
         setLocked: vi.fn()
       },
-      marketRepository: { findPendingCardIdsByUser: vi.fn(async () => [2]) }
     } as any);
 
-    expect(updateSettingsBulk).toHaveBeenCalledWith('user-1', 'locked', [updates[0], updates[2]]);
-    expect(result).toEqual({ succeededIds: [1, 3], failedIds: [2] });
+    expect(updateSettingsBulk).toHaveBeenCalledWith('user-1', 'locked', updates);
+    expect(result).toEqual({ succeededIds: [1, 2, 3], failedIds: [] });
   });
 
-  it('잠금 시 마켓 대기 카드를 건너뛰고 해제와 소유권 검증은 기존 repository 결과를 따른다', async () => {
+  it('카드별 잠금과 해제에서 소유권 검증 결과를 반영한다', async () => {
     const setLocked = vi.fn(async (_userId: string, cardId: number) => cardId !== 4);
-    const findPendingCardIdsByUser = vi.fn(async () => [2, 3]);
 
     const result = await applyBulkCardSettings('user-1', 'locked', [
       { card_id: 1, value: true },
@@ -108,14 +99,11 @@ describe('applyBulkCardSettings', () => {
         setFavorite: vi.fn(),
         updateVisibility: vi.fn()
       },
-      marketRepository: { findPendingCardIdsByUser }
     } as any);
-
-    expect(findPendingCardIdsByUser).toHaveBeenCalledOnce();
-    expect(setLocked).toHaveBeenCalledTimes(3);
-    expect(setLocked).not.toHaveBeenCalledWith('user-1', 2, true);
+    expect(setLocked).toHaveBeenCalledTimes(4);
+    expect(setLocked).toHaveBeenCalledWith('user-1', 2, true);
     expect(setLocked).toHaveBeenCalledWith('user-1', 3, false);
-    expect(result).toEqual({ succeededIds: [1, 3], failedIds: [2, 4] });
+    expect(result).toEqual({ succeededIds: [1, 2, 3], failedIds: [4] });
   });
 
   it('즐겨찾기 MAX+1 정책의 순서를 보존하도록 동시 실행하지 않는다', async () => {
@@ -141,7 +129,6 @@ describe('applyBulkCardSettings', () => {
         setLocked: vi.fn(),
         updateVisibility: vi.fn()
       },
-      marketRepository: { findPendingCardIdsByUser: vi.fn() }
     } as any);
 
     expect(maxActive).toBe(1);
@@ -165,7 +152,6 @@ describe('applyBulkCardSettings', () => {
         setFavorite: vi.fn(),
         setLocked: vi.fn()
       },
-      marketRepository: { findPendingCardIdsByUser: vi.fn() }
     } as any);
 
     expect(result).toEqual({ succeededIds: [1], failedIds: [2, 3] });
@@ -176,7 +162,6 @@ describe('applyBulkCardSettings', () => {
 describe('updateMyCardSettingsBulk controller', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    controllerMocks.marketRepository.findPendingCardIdsByUser.mockResolvedValue([]);
     controllerMocks.userCardRepository.updateVisibility.mockResolvedValue(true);
     controllerMocks.userCardRepository.setFavorite.mockResolvedValue(true);
     controllerMocks.userCardRepository.setLocked.mockResolvedValue(true);
@@ -202,7 +187,7 @@ describe('updateMyCardSettingsBulk controller', () => {
     expect(controllerMocks.userCardRepository.updateVisibility).not.toHaveBeenCalled();
   });
 
-  it('혼합 hidden 값을 적용하고 성공 건수 하나로 achievement와 ranking refresh를 기록한다', async () => {
+  it('혼합 hidden 값을 적용하고 성공 건수 하나로 업적 이벤트를 기록한다', async () => {
     controllerMocks.userCardRepository.updateVisibility.mockImplementation(async (_userId: string, cardId: number) => cardId !== 2);
     const response = createResponse();
 
@@ -225,7 +210,6 @@ describe('updateMyCardSettingsBulk controller', () => {
       ['user-1', 2, false],
       ['user-1', 3, false]
     ]);
-    expect(controllerMocks.scheduleUserRankingRefresh).toHaveBeenCalledWith('card_visibility_bulk');
     expect(controllerMocks.recordAchievementEvent).toHaveBeenCalledWith(expect.objectContaining({
       userId: 'user-1',
       eventType: 'card.visibility.update',
@@ -238,7 +222,7 @@ describe('updateMyCardSettingsBulk controller', () => {
     }));
   });
 
-  it('모두 실패하면 성공 이벤트나 랭킹 갱신을 만들지 않는다', async () => {
+  it('모두 실패하면 성공 이벤트를 만들지 않는다', async () => {
     controllerMocks.userCardRepository.setFavorite.mockResolvedValue(false);
     const response = createResponse();
 
@@ -250,6 +234,5 @@ describe('updateMyCardSettingsBulk controller', () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toEqual({ succeededIds: [], failedIds: [999] });
     expect(controllerMocks.recordAchievementEvent).not.toHaveBeenCalled();
-    expect(controllerMocks.scheduleUserRankingRefresh).not.toHaveBeenCalled();
   });
 });

@@ -3,17 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   findAll: vi.fn(),
   bulkApplyScheduleResults: vi.fn(),
-  bulkRecordValueHistory: vi.fn(),
-  pruneValueHistory: vi.fn(),
   fetchLiveStatus: vi.fn(),
   fetchChannelProfile: vi.fn(),
   acquireSchedulerLock: vi.fn(),
   publishRealtimeEvent: vi.fn(),
   clearLiveStatusCache: vi.fn(),
-  clearStreamerRankingCaches: vi.fn(),
-  scheduleUserRankingRefresh: vi.fn(),
-  chatConnect: vi.fn(),
-  chatDisconnect: vi.fn(),
   settleStreamerCardDeletion: vi.fn()
 }));
 
@@ -22,8 +16,6 @@ vi.mock('../repositories', () => ({
   streamerRepository: {
     findAll: mocks.findAll,
     bulkApplyScheduleResults: mocks.bulkApplyScheduleResults,
-    bulkRecordValueHistory: mocks.bulkRecordValueHistory,
-    pruneValueHistory: mocks.pruneValueHistory,
     delete: vi.fn()
   },
   userCardRepository: { findByChannel: vi.fn() }
@@ -33,19 +25,10 @@ vi.mock('../services/chzzkService', () => ({
   fetchChzzkChannelProfile: mocks.fetchChannelProfile,
   getValidUserAccessToken: vi.fn()
 }));
-vi.mock('../services/chatManager', () => ({
-  chatManager: {
-    connect: mocks.chatConnect,
-    disconnect: mocks.chatDisconnect,
-    isConnected: vi.fn(() => true)
-  }
-}));
 vi.mock('../services/schedulerLock', () => ({ acquireSchedulerLock: mocks.acquireSchedulerLock }));
 vi.mock('../services/realtimeStream', () => ({ publishRealtimeEvent: mocks.publishRealtimeEvent }));
 vi.mock('../controllers/playController', () => ({
   clearStreamerLiveStatusCache: mocks.clearLiveStatusCache,
-  clearStreamerRankingCaches: mocks.clearStreamerRankingCaches,
-  scheduleUserRankingRefresh: mocks.scheduleUserRankingRefresh
 }));
 vi.mock('../controllers/pushController', () => ({ sendPushToUser: vi.fn() }));
 vi.mock('../services/cardDeletionCompensation', () => ({
@@ -64,8 +47,6 @@ describe('streamerScheduler live-status probe', () => {
     vi.clearAllMocks();
     mocks.acquireSchedulerLock.mockResolvedValue(async () => undefined);
     mocks.bulkApplyScheduleResults.mockResolvedValue(undefined);
-    mocks.bulkRecordValueHistory.mockResolvedValue(undefined);
-    mocks.pruneValueHistory.mockResolvedValue(undefined);
     mocks.settleStreamerCardDeletion.mockResolvedValue({
       already_settled: false,
       draw_cost: 10_000,
@@ -124,7 +105,6 @@ describe('streamerScheduler live-status probe', () => {
       expect.objectContaining({
         channel_id: streamer.channel_id,
         is_active: true,
-        polled: true,
         follower_count: 1100,
         name: '새 스트리머 이름',
         logo_url: 'https://example.com/new.webp',
@@ -132,7 +112,7 @@ describe('streamerScheduler live-status probe', () => {
       })
     ]);
     expect(mocks.clearLiveStatusCache).toHaveBeenCalledOnce();
-    expect(mocks.publishRealtimeEvent).toHaveBeenCalledWith('ranking', expect.objectContaining({
+    expect(mocks.publishRealtimeEvent).toHaveBeenCalledWith('live', expect.objectContaining({
       live_statuses: [{ channel_id: streamer.channel_id, is_active: true }]
     }));
   });

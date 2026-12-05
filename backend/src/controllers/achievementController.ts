@@ -46,7 +46,7 @@ export const claimMyAchievement = async (req: AuthenticatedRequest, res: Respons
   const achievementId = Number(req.params.id);
   if (!achievementId) return res.status(400).json({ error: 'BadRequest', message: '업적 ID가 필요합니다.' });
   try {
-    const result = await claimAchievementReward(userId, achievementId);
+    const result = await claimAchievementReward(userId, achievementId, typeof req.body?.repeat_key === 'string' ? req.body.repeat_key : undefined);
     if (!result.ok) {
       const status = result.reason === 'NOT_FOUND' ? 404
         : result.reason === 'ALREADY_CLAIMED' ? 409

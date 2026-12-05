@@ -67,14 +67,13 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
     { id: 'inventory', label: '보관함', icon: Layers },
     { id: 'arcade', label: '미니게임', icon: Gamepad2 },
     { id: 'achievements', label: '업적&미션', icon: Award },
-    { id: 'ranking', label: '실시간 랭킹', icon: TrendingUp },
     { id: 'friends', label: '친구', icon: MessageCircle },
     { id: 'my-info', label: '내 정보', icon: User },
     ...(user?.role === 'ADMIN'
       ? [{ id: 'admin' as TabId, label: '관리자', icon: Shield }]
       : []),
   ];
-  const mobileNavOrder: TabId[] = ['inventory', 'shop', 'main', 'achievements', 'ranking', 'friends', 'arcade', 'my-info', 'admin'];
+  const mobileNavOrder: TabId[] = ['inventory', 'shop', 'main', 'achievements', 'friends', 'arcade', 'my-info', 'admin'];
   const mobileNavItems = mobileNavOrder
     .map((id) => navItems.find((item) => item.id === id))
     .filter((item): item is NavItem => Boolean(item));
@@ -132,14 +131,14 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
             <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-primary/20 bg-white/80 p-1.5 shadow-[0_10px_24px_rgba(22,136,240,0.18)] dark:bg-white/10 ${logoEasterEggPulse ? 'easter-egg-logo-pulse' : ''}`}>
               <Image
                 src="/icon.png"
-                alt="치카포 로고"
+                alt="치카포 Lite 로고"
                 width={38}
                 height={38}
                 className="object-contain"
               />
             </div>
             <div className="flex-1">
-              <h1 className="cute-display-font cute-outline-soft text-2xl font-black tracking-tight text-foreground">치카포</h1>
+              <h1 className="cute-display-font cute-outline-soft text-2xl font-black tracking-tight text-foreground">치카포 Lite</h1>
               <p className="text-[11px] font-bold text-primary">치지직 카드 포럼</p>
             </div>
           </button>
@@ -229,35 +228,35 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
       </aside>
 
       {/* 모바일 상단 바 (Mobile Top Bar) */}
-      <header className="main-layout-mobile-header cute-surface sticky top-0 z-40 mx-3 mt-3 flex items-center justify-between rounded-3xl px-4 py-3.5 md:hidden">
+      <header className="main-layout-mobile-header cute-surface sticky top-0 z-40 mx-2 mt-3 flex items-center justify-between gap-1 rounded-3xl px-2.5 sm:mx-3 sm:px-4 py-3.5 md:hidden">
         <button
           type="button"
           onClick={() => setActiveTab('main')}
           onPointerEnter={() => prefetchTab('main')}
           onFocus={() => prefetchTab('main')}
-          className="flex min-w-0 appearance-none items-center gap-2.5 border-0 bg-transparent p-0 text-left"
+          className="flex shrink-0 appearance-none items-center gap-1.5 border-0 bg-transparent p-0 text-left"
           aria-label="메인 페이지로 이동"
         >
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white/80 p-1 shadow-sm dark:bg-white/10">
+          <span className="flex h-8 w-8 shrink-0 sm:h-10 sm:w-10 items-center justify-center rounded-2xl bg-white/80 p-1 shadow-sm dark:bg-white/10">
             <Image
               src="/icon.png"
-              alt="치카포 로고"
+              alt="치카포 Lite 로고"
               width={32}
               height={32}
               className="object-contain"
             />
           </span>
           <div className="flex min-w-0 flex-col justify-center leading-none">
-            <span className="cute-loading-logo truncate text-[1.62rem] font-black tracking-tight">치카포</span>
+            <span className="cute-loading-logo whitespace-nowrap text-lg sm:text-2xl font-black tracking-tight">치카포 Lite</span>
             <span className="mt-1 truncate text-[0.68rem] font-bold text-muted-foreground">치지직 카드 포럼</span>
           </div>
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1 sm:gap-2">
           {user ? (
-            <div className="cute-pill flex items-center gap-1 rounded-full px-3 py-1 text-xs font-black">
+            <div className="cute-pill flex min-w-0 items-center gap-1 rounded-full px-1.5 sm:px-3 py-1 text-xs font-black">
               <Coins className="h-3.5 w-3.5" />
-              <span>{user.point.toLocaleString()}</span>
+              <span className="truncate" title={user.point.toLocaleString()}>{user.point.toLocaleString()}</span>
             </div>
           ) : (
             <button
@@ -283,7 +282,7 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
       <main className="main-layout-content relative mx-auto w-full max-w-7xl flex-1 overflow-y-auto px-4 pb-28 pt-6 md:px-8 md:py-8">
         {children}
         <p className="mx-auto mt-8 max-w-3xl text-center text-[10px] font-bold leading-relaxed text-muted-foreground/80">
-          치카포는 비공식 서드파티 서비스이며 네이버/치지직과 제휴 또는 공식 서비스가 아님을 밝힙니다.
+          치카포 Lite는 비공식 서드파티 서비스이며 네이버/치지직과 제휴 또는 공식 서비스가 아님을 밝힙니다.
         </p>
       </main>
 

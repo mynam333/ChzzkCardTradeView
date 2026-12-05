@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { getDbMode, getMysqlDb, getSqlDialect, getSqliteDb } from './db';
-import { recordMysqlAssetEvent, recordSqliteAssetEvent } from './assetEventLog';
+import { ensureMysqlAssetEventLogReady, recordMysqlAssetEvent, recordSqliteAssetEvent } from './assetEventLog';
 import { recordMysqlPointLedger, recordSqlitePointLedger } from './pointLedger';
 import { ensureAchievementTables } from './achievementService';
 import { toSqlDateTime } from '../repositories/mysql/dateUtils';
@@ -23,16 +23,11 @@ const RELEVANT_EVENT_TYPES = [
   'card.acquired',
   'card.fused',
   'card.sold',
-  'trade.completed',
-  'market.purchase',
-  'market.sale'
+  'cosmetic.equip'
 ] as const;
 const DISTINCT_METADATA_FIELDS = [
   ['minigame.success', 'game_type'],
-  ['card.fused', 'channel_id'],
-  ['trade.completed', 'counterparty_user_id'],
-  ['market.purchase', 'seller_id'],
-  ['market.sale', 'buyer_id']
+  ['card.fused', 'channel_id']
 ] as const;
 
 export type WeeklyMissionWindow = {
@@ -51,7 +46,7 @@ type WeeklyMissionStats = {
   activeDays: Map<string, Set<string>>;
 };
 
-type AssignmentRow = {
+export type AssignmentRow = {
   id: number;
   user_id: string;
   week_key: string;
@@ -130,16 +125,20 @@ const sqlBounds = (window: WeeklyMissionWindow) => {
   const effectiveEnd = new Date(Math.min(window.endMs, Date.parse(window.server_now)));
   return [
     toSqlDateTime(new Date(window.startMs), dialect) || window.starts_at,
-    toSqlDateTime(effectiveEnd, dialect) || effectiveEnd.toISOString()
+    dialect === 'postgres' ? effectiveEnd.toISOString()
+      : (toSqlDateTime(effectiveEnd, dialect) + '.' + String(effectiveEnd.getUTCMilliseconds()).padStart(3, '0'))
   ];
 };
 
-const loadWeeklyMissionStats = async (userId: string, window: WeeklyMissionWindow): Promise<WeeklyMissionStats> => {
+export const loadWeeklyMissionStats = async (userId: string, window: WeeklyMissionWindow,
+  extraEvents: readonly string[] = [], extraFields: ReadonlyArray<readonly [string, string]> = []): Promise<WeeklyMissionStats> => {
   const totals = new Map<string, { count: number; value: number }>();
   const distinctSources = new Map<string, Set<string>>();
   const distinctMetadata = new Map<string, Set<string>>();
   const activeDays = new Map<string, Set<string>>();
-  const placeholders = RELEVANT_EVENT_TYPES.map(() => '?').join(', ');
+  const eventTypes = [...RELEVANT_EVENT_TYPES, ...extraEvents];
+  const metadataFields = [...DISTINCT_METADATA_FIELDS, ...extraFields];
+  const placeholders = eventTypes.map(() => '?').join(', ');
   let totalRows: any[] = [];
   let sourceRows: any[] = [];
   let metadataRows: any[] = [];
@@ -148,25 +147,25 @@ const loadWeeklyMissionStats = async (userId: string, window: WeeklyMissionWindo
 
   if (getDbMode() === 'LOCAL_SQL') {
     const db = getSqliteDb();
-    const timeWhere = 'datetime(occurred_at) >= datetime(?) AND datetime(occurred_at) < datetime(?)';
-    const params = [userId, window.starts_at, effectiveEndIso, ...RELEVANT_EVENT_TYPES];
+    const timeWhere = 'julianday(occurred_at) >= julianday(?) AND julianday(occurred_at) < julianday(?)';
+    const params = [userId, window.starts_at, effectiveEndIso, ...eventTypes];
     totalRows = db.prepare(`SELECT event_type, COUNT(*) AS event_count, COALESCE(SUM(value), 0) AS value_sum FROM achievement_events WHERE user_id = ? AND ${timeWhere} AND event_type IN (${placeholders}) GROUP BY event_type`).all(...params) as any[];
     sourceRows = db.prepare(`SELECT event_type, source_id AS value FROM achievement_events WHERE user_id = ? AND ${timeWhere} AND event_type = 'login.daily' AND source_id IS NOT NULL GROUP BY event_type, source_id`).all(userId, window.starts_at, effectiveEndIso) as any[];
-    metadataRows = db.prepare(`SELECT event_type, 'game_type' AS metadata_key, json_extract(metadata_json, '$.game_type') AS value FROM achievement_events WHERE user_id = ? AND ${timeWhere} AND event_type = 'minigame.success' AND json_extract(metadata_json, '$.game_type') IS NOT NULL GROUP BY event_type, json_extract(metadata_json, '$.game_type')
-      UNION ALL SELECT event_type, 'channel_id', json_extract(metadata_json, '$.channel_id') FROM achievement_events WHERE user_id = ? AND ${timeWhere} AND event_type = 'card.fused' AND json_extract(metadata_json, '$.channel_id') IS NOT NULL GROUP BY event_type, json_extract(metadata_json, '$.channel_id')
-      UNION ALL SELECT event_type, 'counterparty_user_id', json_extract(metadata_json, '$.counterparty_user_id') FROM achievement_events WHERE user_id = ? AND ${timeWhere} AND event_type = 'trade.completed' AND json_extract(metadata_json, '$.counterparty_user_id') IS NOT NULL GROUP BY event_type, json_extract(metadata_json, '$.counterparty_user_id')
-      UNION ALL SELECT event_type, 'seller_id', json_extract(metadata_json, '$.seller_id') FROM achievement_events WHERE user_id = ? AND ${timeWhere} AND event_type = 'market.purchase' AND json_extract(metadata_json, '$.seller_id') IS NOT NULL GROUP BY event_type, json_extract(metadata_json, '$.seller_id')
-      UNION ALL SELECT event_type, 'buyer_id', json_extract(metadata_json, '$.buyer_id') FROM achievement_events WHERE user_id = ? AND ${timeWhere} AND event_type = 'market.sale' AND json_extract(metadata_json, '$.buyer_id') IS NOT NULL GROUP BY event_type, json_extract(metadata_json, '$.buyer_id')`).all(...Array(5).fill([userId, window.starts_at, effectiveEndIso]).flat()) as any[];
+    const metadataSql = metadataFields.map(([event, key]) => `SELECT event_type, '${key}' AS metadata_key,
+      json_extract(metadata_json, '$.${key}') AS value FROM achievement_events
+      WHERE user_id = ? AND ${timeWhere} AND event_type = '${event}'
+      GROUP BY event_type, json_extract(metadata_json, '$.${key}')`).join(' UNION ALL ');
+    metadataRows = db.prepare(metadataSql).all(...metadataFields.flatMap(() => [userId, window.starts_at, effectiveEndIso])) as any[];
     activeDayRows = db.prepare(`SELECT event_type, strftime('%Y-%m-%d', datetime(occurred_at, '+9 hours')) AS day_key FROM achievement_events WHERE user_id = ? AND ${timeWhere} AND event_type IN (${placeholders}) GROUP BY event_type, day_key`).all(...params) as any[];
   } else if (getDbMode() === 'MYSQL') {
     const db = getMysqlDb();
     const [start, end] = sqlBounds(window);
-    const params = [userId, start, end, ...RELEVANT_EVENT_TYPES];
+    const params = [userId, start, end, ...eventTypes];
     totalRows = await db.all(`SELECT event_type, COUNT(*) AS event_count, COALESCE(SUM(value), 0) AS value_sum FROM achievement_events WHERE user_id = ? AND occurred_at >= ? AND occurred_at < ? AND event_type IN (${placeholders}) GROUP BY event_type`, params);
     sourceRows = await db.all("SELECT event_type, source_id AS value FROM achievement_events WHERE user_id = ? AND occurred_at >= ? AND occurred_at < ? AND event_type = 'login.daily' AND source_id IS NOT NULL GROUP BY event_type, source_id", userId, start, end);
     const dialect = getSqlDialect();
     if (dialect === 'postgres') {
-      const fields = DISTINCT_METADATA_FIELDS.map(([event, key]) => `('${event}', '${key}')`).join(', ');
+      const fields = metadataFields.map(([event, key]) => `('${event}', '${key}')`).join(', ');
       // Old events contain a JSONB string. Decode those separately so a malformed
       // historical string cannot abort aggregation of the rest of the week.
       metadataRows = await db.all(`
@@ -176,7 +175,7 @@ const loadWeeklyMissionStats = async (userId: string, window: WeeklyMissionWindo
         JOIN (VALUES ${fields}) AS f(event_type, metadata_key) ON f.event_type = e.event_type
         WHERE e.user_id = ? AND e.occurred_at >= ? AND e.occurred_at < ?`, userId, start, end);
     } else {
-      for (const [eventType, key] of DISTINCT_METADATA_FIELDS) {
+      for (const [eventType, key] of metadataFields) {
         const expression = `JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.${key}'))`;
         const rows = await db.all(`SELECT event_type, '${key}' AS metadata_key, ${expression} AS value FROM achievement_events WHERE user_id = ? AND occurred_at >= ? AND occurred_at < ? AND event_type = ? AND ${expression} IS NOT NULL GROUP BY event_type, ${expression}`, userId, start, end, eventType);
         metadataRows.push(...rows);
@@ -326,7 +325,10 @@ const ensureAssignments = async (userId: string, window: WeeklyMissionWindow, st
   } else {
     await getMysqlDb().transaction(async (tx: any) => {
       for (let slot = 0; slot < selected.length; slot += 1) {
-        await tx.run(sql.replace('INSERT OR IGNORE', 'INSERT IGNORE'), ...insertValues(selected[slot], slot));
+        const insert = sql.replace('INSERT OR IGNORE', 'INSERT IGNORE');
+        const statement = getSqlDialect() === 'postgres'
+          ? insert.replace('VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', 'VALUES (?, ?, ?, ?, ?, ?::text::jsonb, ?, ?, ?::text::jsonb, ?, ?, ?)') : insert;
+        await tx.run(statement, ...insertValues(selected[slot], slot));
       }
     });
   }
@@ -341,9 +343,10 @@ const normalizeClaimedAt = (value: unknown): string | null => {
   return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
 };
 
-const toMissionView = (row: AssignmentRow, stats: WeeklyMissionStats): WeeklyMissionView => {
+export const toMissionView = (row: AssignmentRow, stats: WeeklyMissionStats): WeeklyMissionView => {
   const definitions = safeJson<WeeklyMissionCondition[]>(row.conditions_json, []);
-  const conditions = definitions.map((item) => ({ label: item.label, progress: Math.max(0, conditionProgress(item, stats)), target: item.target }));
+  const conditions = definitions.map(item => ({ label: item.label, target: item.target,
+    progress: Math.max(row.claimed_at ? item.target : 0, conditionProgress(item, stats)) }));
   const progress = conditions.reduce((sum, item) => sum + Math.min(item.progress, item.target), 0);
   const target = conditions.reduce((sum, item) => sum + item.target, 0);
   const claimedAt = normalizeClaimedAt(row.claimed_at);
@@ -430,24 +433,18 @@ const grantMysql = async (tx: any, userId: string, row: AssignmentRow) => {
   }
 };
 
-export const claimWeeklyMission = async (userId: string, assignmentId: number, requestedWeekKey: string, now?: Date | number): Promise<WeeklyMissionClaimResult> => {
-  const claimClock = now ?? Date.now();
-  const current = await getWeeklyMissions(userId, claimClock);
-  if (requestedWeekKey !== current.week_key) return { ok: false, reason: 'WEEK_CHANGED' };
-  const mission = current.missions.find((item) => item.id === assignmentId);
-  if (!mission) return { ok: false, reason: 'NOT_FOUND' };
-  if (mission.status === 'in_progress') return { ok: false, reason: 'NOT_COMPLETED' };
-  const transactionWindow = getWeeklyMissionWindow(now ?? Date.now());
-  if (transactionWindow.week_key !== current.week_key) return { ok: false, reason: 'WEEK_CHANGED' };
-  let alreadyClaimed = mission.status === 'claimed';
+export const payWeeklyAssignment = async (
+  userId: string, assignmentId: number, weekKey: string, expectedCode: string, clock: () => Date | number
+): Promise<{ ok: true; alreadyClaimed: boolean; newPoints: number } | { ok: false; reason: 'WEEK_CHANGED' | 'NOT_FOUND' }> => {
+  let alreadyClaimed = false;
   let newPoints = 0;
 
   if (getDbMode() === 'LOCAL_SQL') {
     const db = getSqliteDb();
     const result = db.transaction(() => {
-      if (getWeeklyMissionWindow(now ?? Date.now()).week_key !== current.week_key) return { found: true, already: false, points: 0, weekChanged: true };
-      const row = db.prepare('SELECT * FROM weekly_mission_assignments WHERE id = ? AND user_id = ? AND week_key = ?').get(assignmentId, userId, current.week_key) as AssignmentRow | undefined;
-      if (!row) return { found: false, already: false, points: 0, weekChanged: false };
+      if (getWeeklyMissionWindow(clock()).week_key !== weekKey) return { found: true, already: false, points: 0, weekChanged: true };
+      const row = db.prepare('SELECT * FROM weekly_mission_assignments WHERE id = ? AND user_id = ? AND week_key = ?').get(assignmentId, userId, weekKey) as AssignmentRow | undefined;
+      if (!row || row.mission_code !== expectedCode) return { found: false, already: false, points: 0, weekChanged: false };
       if (row.claimed_at) return { found: true, already: true, points: Number((db.prepare('SELECT point FROM users WHERE id = ?').get(userId) as any)?.point || 0), weekChanged: false };
       grantSqlite(db, userId, row);
       db.prepare(`INSERT INTO weekly_mission_claims (assignment_id, user_id, week_key, mission_code, reward_points, reward_minigame_tickets, reward_free_draw_tickets) VALUES (?, ?, ?, ?, ?, ?, ?)`)
@@ -460,10 +457,12 @@ export const claimWeeklyMission = async (userId: string, assignmentId: number, r
     alreadyClaimed = result.already;
     newPoints = result.points;
   } else if (getDbMode() === 'MYSQL') {
+    await ensureMysqlAssetEventLogReady();
     const result = await getMysqlDb().transaction(async (tx: any) => {
-      if (getWeeklyMissionWindow(now ?? Date.now()).week_key !== current.week_key) return { found: true, already: false, points: 0, weekChanged: true };
-      const row = await tx.get('SELECT * FROM weekly_mission_assignments WHERE id = ? AND user_id = ? AND week_key = ? FOR UPDATE', assignmentId, userId, current.week_key) as AssignmentRow | undefined;
-      if (!row) return { found: false, already: false, points: 0, weekChanged: false };
+      if (getWeeklyMissionWindow(clock()).week_key !== weekKey) return { found: true, already: false, points: 0, weekChanged: true };
+      const row = await tx.get('SELECT * FROM weekly_mission_assignments WHERE id = ? AND user_id = ? AND week_key = ? FOR UPDATE', assignmentId, userId, weekKey) as AssignmentRow | undefined;
+      if (getWeeklyMissionWindow(clock()).week_key !== weekKey) return { found: true, already: false, points: 0, weekChanged: true };
+      if (!row || row.mission_code !== expectedCode) return { found: false, already: false, points: 0, weekChanged: false };
       if (row.claimed_at) return { found: true, already: true, points: Number((await tx.get('SELECT point FROM users WHERE id = ?', userId))?.point || 0), weekChanged: false };
       await grantMysql(tx, userId, row);
       await tx.run(`INSERT INTO weekly_mission_claims (assignment_id, user_id, week_key, mission_code, reward_points, reward_minigame_tickets, reward_free_draw_tickets) VALUES (?, ?, ?, ?, ?, ?, ?)`, row.id, userId, row.week_key, row.mission_code, row.reward_points, row.reward_minigame_tickets, row.reward_free_draw_tickets);
@@ -478,6 +477,19 @@ export const claimWeeklyMission = async (userId: string, assignmentId: number, r
     throw new Error('WEEKLY_MISSIONS_UNSUPPORTED_DB_MODE');
   }
 
+  return { ok: true, alreadyClaimed, newPoints };
+};
+
+export const claimWeeklyMission = async (userId: string, assignmentId: number, requestedWeekKey: string, now?: Date | number): Promise<WeeklyMissionClaimResult> => {
+  const claimClock = now ?? Date.now();
+  const current = await getWeeklyMissions(userId, claimClock);
+  if (requestedWeekKey !== current.week_key) return { ok: false, reason: 'WEEK_CHANGED' };
+  const mission = current.missions.find((item) => item.id === assignmentId);
+  if (!mission) return { ok: false, reason: 'NOT_FOUND' };
+  if (mission.status === 'in_progress') return { ok: false, reason: 'NOT_COMPLETED' };
+  const result = await payWeeklyAssignment(userId, assignmentId, requestedWeekKey, mission.mission_code, () => now ?? Date.now());
+  if (!result.ok) return result;
+  const { alreadyClaimed, newPoints } = result;
   const refreshed = await getWeeklyMissions(userId, now ?? Date.now());
   return {
     ok: true,

@@ -69,21 +69,10 @@ describe('MysqlUserRepository PostgreSQL compatibility', () => {
     expect(statements.some((sql) => /DELETE\s+FROM\s+users\s+WHERE\s+id\s*=\s*\$1/i.test(sql))).toBe(true);
   });
 
-  it('회원 탈퇴 감사 키의 동적 ID를 PostgreSQL TEXT로 명시한다', async () => {
-    const repository = new MysqlUserRepository();
-
-    await expect(repository.deleteAccount('delete-user')).resolves.toBeUndefined();
-
-    const auditInsert = mocks.unsafe.mock.calls
-      .map(([sql]) => String(sql))
-      .find((sql) => /INSERT\s+INTO\s+market_transaction_audit_logs/i.test(sql));
-    expect(auditInsert).toBeDefined();
-    expect(auditInsert).toMatch(
-      /CONCAT\s*\(\s*'account_deleted:'\s*,\s*ml\.id\s*,\s*':'\s*,\s*CAST\s*\(\s*\$1\s+AS\s+TEXT\s*\)\s*\)/i
-    );
-    expect(auditInsert).not.toMatch(
-      /CONCAT\s*\(\s*'account_deleted:'\s*,\s*ml\.id\s*,\s*':'\s*,\s*\$1\s*\)/i
-    );
+  it('회원 탈퇴 전 계정 스냅샷을 저장한다', async () => {
+    await new MysqlUserRepository().deleteAccount('delete-user');
+    const statements = mocks.unsafe.mock.calls.map(([sql]) => String(sql));
+    expect(statements.some(sql => /INSERT\s+INTO\s+deleted_user_accounts/i.test(sql))).toBe(true);
   });
 
   it('관리자 유저 목록은 TIMESTAMPTZ 정렬에 빈 문자열을 사용하지 않는다', async () => {

@@ -16,18 +16,14 @@ const metricOptions = [
   'login.max_streak_days',
   'card.acquired.count',
   'card.sold.count',
+  'card.sold.fragments',
+  'card.sold.tickets',
   'card.fused.count',
   'card.star.5.count',
-  'trade.completed.count',
-  'market.listed.count',
-  'market.purchase.count',
-  'market.sale.count',
-  'market.bid.count',
   'minigame.success.count',
   'minigame.success.quiz.count',
   'minigame.success.puzzle.count',
   'minigame.success.match.count',
-  'minigame.success.value_duel.count',
   'minigame.success.crop_detective.count',
   'minigame.success.fan_meeting.count',
   'minigame.success.streamer_catch.count',
@@ -70,20 +66,10 @@ const metricOptions = [
   'user.border_cosmetic_count',
   'user.name_effect_cosmetic_count',
   'user.point_balance',
-  'user.total_asset',
   'user.free_draw_ticket_balance',
   'user.bonus_free_draw_ticket_balance',
   'user.minigame_ticket_balance',
   'user.account_age_days',
-  'market.active_listing_count',
-  'market.active_fixed_listing_count',
-  'market.active_auction_listing_count',
-  'market.sold_listing_count',
-  'market.bought_listing_count',
-  'market.distinct_buyer_count',
-  'market.distinct_seller_count',
-  'market.active_bid_count',
-  'market.watch_count',
   'shop.unique_purchase_count',
   'coupon.redeemed_unique_count',
   'community.friend_count'
@@ -96,18 +82,14 @@ const metricLabels: Record<string, string> = {
   'login.max_streak_days': '최대 연속 출석일',
   'card.acquired.count': '카드 획득 수',
   'card.sold.count': '카드 판매 수',
+  'card.sold.fragments': '직접 판매로 획득한 티켓 조각 수',
+  'card.sold.tickets': '직접 판매로 만든 무료 뽑기권 수',
   'card.fused.count': '카드 한계돌파 횟수',
   'card.star.5.count': '5성 카드 획득 수',
-  'trade.completed.count': '교환 완료 수',
-  'market.listed.count': '마켓 등록 수',
-  'market.purchase.count': '마켓 구매 수',
-  'market.sale.count': '마켓 판매 수',
-  'market.bid.count': '마켓 입찰 수',
   'minigame.success.count': '미니게임 성공 수',
   'minigame.success.quiz.count': '퀴즈 성공 수',
   'minigame.success.puzzle.count': '퍼즐 성공 수',
   'minigame.success.match.count': '매치 성공 수',
-  'minigame.success.value_duel.count': '가치 대결 성공 수',
   'minigame.success.crop_detective.count': '크롭 탐정 성공 수',
   'minigame.success.fan_meeting.count': '팬 줄서기 성공 수',
   'minigame.success.streamer_catch.count': '게스트 캐치 성공 수',
@@ -150,20 +132,10 @@ const metricLabels: Record<string, string> = {
   'user.border_cosmetic_count': '보유 테두리 코스메틱 수',
   'user.name_effect_cosmetic_count': '보유 이름 이펙트 수',
   'user.point_balance': '보유 포인트',
-  'user.total_asset': '총 자산',
   'user.free_draw_ticket_balance': '보유 무료 소환권 수',
   'user.bonus_free_draw_ticket_balance': '보유 추가 무료 소환권 수',
   'user.minigame_ticket_balance': '보유 미니게임 티켓 수',
   'user.account_age_days': '가입 후 경과일',
-  'market.active_listing_count': '진행 중인 마켓 판매 등록 수',
-  'market.active_fixed_listing_count': '진행 중인 고정가 판매 등록 수',
-  'market.active_auction_listing_count': '진행 중인 경매 등록 수',
-  'market.sold_listing_count': '마켓 판매 완료 수',
-  'market.bought_listing_count': '마켓 구매 완료 수',
-  'market.distinct_buyer_count': '내 카드를 산 구매자 수 (중복 제외)',
-  'market.distinct_seller_count': '내게 카드를 판 판매자 수 (중복 제외)',
-  'market.active_bid_count': '진행 중인 경매 입찰 수',
-  'market.watch_count': '마켓 관심 알림 수',
   'shop.unique_purchase_count': '구매한 상점 아이템 종류',
   'coupon.redeemed_unique_count': '사용한 쿠폰 종류',
   'community.friend_count': '친구 수'
@@ -176,12 +148,11 @@ const conditionPreview = (condition: ConditionForm) => {
   if (condition.metric === 'login.current_streak_days') return `연속 출석 ${target.toLocaleString()}일 유지`;
   if (condition.metric === 'login.max_streak_days') return `최대 연속 출석 ${target.toLocaleString()}일 이상`;
   if (condition.metric === 'user.point_balance') return `${target.toLocaleString()}P 이상 보유`;
-  if (condition.metric === 'user.total_asset') return `총 자산 ${target.toLocaleString()}P 이상`;
   if (condition.metric === 'user.account_age_days') return `가입 후 ${target.toLocaleString()}일 이상`;
   return `${label} ${target.toLocaleString()} 이상`;
 };
 
-const categories: AchievementCategory[] = ['start', 'attendance', 'collection', 'growth', 'economy', 'trade', 'market', 'minigame', 'community', 'streamer', 'event', 'hidden'];
+const categories: AchievementCategory[] = ['start', 'attendance', 'collection', 'growth', 'economy', 'minigame', 'community', 'streamer', 'event', 'hidden'];
 const tiers: AchievementTier[] = ['bronze', 'silver', 'gold', 'platinum', 'legendary', 'event'];
 const rewardTypes: AchievementRewardType[] = ['point', 'card', 'cosmetic', 'minigame_ticket', 'free_draw_ticket', 'title'];
 

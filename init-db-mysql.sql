@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
     last_free_draw VARCHAR(64),
     free_draw_tickets INT NOT NULL DEFAULT 0,
     bonus_free_draw_tickets INT NOT NULL DEFAULT 0,
+    ticket_fragments INTEGER NOT NULL DEFAULT 0 CHECK (ticket_fragments BETWEEN 0 AND 2),
     banned_until VARCHAR(64),
     ban_reason TEXT,
     representative_card_channel_id VARCHAR(191),
@@ -22,6 +23,27 @@ CREATE TABLE IF NOT EXISTS users (
     refresh_token TEXT,
     token_expires_at VARCHAR(64),
     created_at VARCHAR(64) DEFAULT (UTC_TIMESTAMP())
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS user_image_blinds (
+    user_id VARCHAR(191) NOT NULL,
+    image_key VARCHAR(512) NOT NULL,
+    image_url TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(user_id, image_key),
+    INDEX idx_user_image_blinds_user_created (user_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS card_sale_receipts (
+    user_id VARCHAR(191) NOT NULL,
+    request_id VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    fingerprint CHAR(64) NOT NULL,
+    fragments_earned INTEGER NOT NULL,
+    ticket_fragments INTEGER NOT NULL,
+    tickets_granted INTEGER NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, request_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS auth_sessions (
@@ -228,6 +250,7 @@ CREATE TABLE IF NOT EXISTS user_cards (
     border_item_id BIGINT,
     name_effect_item_id BIGINT,
     is_hidden TINYINT NOT NULL DEFAULT 0,
+    is_locked TINYINT NOT NULL DEFAULT 0,
     favorite_order BIGINT,
     favorite_at VARCHAR(64),
     acquired_at VARCHAR(64) DEFAULT (UTC_TIMESTAMP()),

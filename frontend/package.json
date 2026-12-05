@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test:cosmetics": "vitest run src/lib/cosmetics.test.ts src/lib/cosmeticFrameLayers.test.ts src/app/CosmeticFrame.test.tsx",
-    "test:inventory": "vitest run src/lib/inventoryModel.test.ts && node --experimental-strip-types --test src/lib/tradeSelection.test.mjs src/lib/inventoryLoad.test.mjs",
+    "test:inventory": "vitest run src/lib/inventoryModel.test.ts src/lib/ticketFragments.test.ts && node --experimental-strip-types --test src/lib/inventoryLoad.test.mjs",
     "test:realtime": "node --experimental-strip-types --test src/lib/realtimeTopics.test.mjs",
     "test:weekly": "node --experimental-strip-types --test src/lib/weeklyMissions.test.mjs"
   },

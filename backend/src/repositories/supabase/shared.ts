@@ -11,8 +11,9 @@ export const STAR_IMAGE_COLUMNS = [
 export const withStarImages = (row: any): Streamer => {
   if (!row) return row;
   const customImages = STAR_IMAGE_COLUMNS.map((col) => formatUploadUrl(row[col]) ?? null);
+  const { base_value, prev_value, activity_score, broadcast_multiplier, chat_count, ...profile } = row;
   return {
-    ...(row as Streamer),
+    ...profile,
     custom_image_url: formatUploadUrl(row.custom_image_url),
     custom_images: customImages
   };

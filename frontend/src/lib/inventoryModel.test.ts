@@ -17,7 +17,6 @@ const makeCard = (id: number, overrides: Partial<InventoryCard> = {}): Inventory
   streamer: {
     channel_id: 'channel-a',
     name: '가나다',
-    base_value: 100,
     is_active: false
   },
   ...overrides
@@ -46,59 +45,10 @@ describe('inventory model indexing', () => {
     expect(model.cardsById.get(5)?.star).toBe(1);
   });
 
-  it('잠금과 마켓 대기가 겹친 카드는 한 번만 제외하고 일반 그룹 예약과 코스메틱 정책을 구분한다', () => {
-    const cards = [
-      makeCard(1),
-      makeCard(2, { is_locked: true }),
-      makeCard(3),
-      makeCard(4, { is_locked: true }),
-      makeCard(5, { border: { id: 1 } }),
-      makeCard(6, { border: { id: 2 }, is_locked: true })
-    ];
-    const model = buildInventoryModel(cards, {
-      pendingCardIds: [2, 3, 6],
-      reservedByGroup: { 'channel-a#0': 1 }
-    });
-    const normal = model.getGroup('channel-a#0');
-
-    expect(normal).toMatchObject({
-      count: 4,
-      lockedCount: 2,
-      pendingMarketCount: 2,
-      reservedCount: 1,
-      availableCount: 0
-    });
-    expect(model.getAvailableGroupCards('channel-a#0')).toEqual([]);
-    expect(model.getAvailableGroupCards('card:5').map((card) => card.id)).toEqual([5]);
-    expect(model.getAvailableGroupCards('card:6')).toEqual([]);
-    // 전체 6장 - (잠금 또는 대기 중인 고유 카드 4장) - 예약 1장
+  it('잠금 카드는 판매 및 강화 가용 수량에서 제외한다', () => {
+    const model = buildInventoryModel([makeCard(1, { is_locked: true }), makeCard(2)]);
     expect(model.getAvailableCount('channel-a', 0)).toBe(1);
-  });
-
-  it('그룹 대표 카드가 판매 중이어도 다른 physical card를 추가 등록 대상으로 제공한다', () => {
-    const cards = [
-      makeCard(1),
-      makeCard(2),
-      makeCard(3, { is_locked: true }),
-      makeCard(4)
-    ];
-    const model = buildInventoryModel(cards, {
-      pendingCardIds: [1, 3],
-      reservedByGroup: { 'channel-a#0': 1 }
-    });
-    const group = model.getGroup('channel-a#0');
-
-    expect(group).toMatchObject({
-      card: { id: 1 },
-      totalCount: 4,
-      count: 4,
-      pendingMarketCount: 2,
-      lockedCount: 1,
-      reservedCount: 1,
-      availableCount: 1
-    });
-    expect(model.getAvailableGroupCards('channel-a#0').map((card) => card.id)).toEqual([4]);
-    expect(model.getAvailableCount('channel-a', 0)).toBe(1);
+    expect(model.getGroup('channel-a#0')?.availableCards.map(card => card.id)).toEqual([2]);
   });
 
   it('선택 키는 코스메틱을 보존하지만 일괄 판매 수량에서는 코스메틱과 가용 수량 0 그룹을 제외한다', () => {
@@ -135,7 +85,7 @@ describe('inventory filtering and stable group sorting', () => {
     const other = makeCard(4, {
       channel_id: 'channel-b',
       acquired_at: '2025-01-01T00:00:00.000Z',
-      streamer: { channel_id: 'channel-b', name: '라마바', base_value: 500 }
+      streamer: { channel_id: 'channel-b', name: '라마바' }
     });
     const model = buildInventoryModel([old, newest, favorite, other]);
 
@@ -187,11 +137,11 @@ describe('inventory filtering and stable group sorting', () => {
 
   it('검색과 방송 필터를 그룹 전체에 적용하며 필터에 맞는 카드를 대표로 선택한다', () => {
     const cards = [
-      makeCard(1, { streamer: { name: '오프라인 이름', base_value: 100, is_active: false } }),
-      makeCard(2, { streamer: { name: '라이브 이름', base_value: 100, is_active: true } }),
+      makeCard(1, { streamer: { name: '오프라인 이름', is_active: false } }),
+      makeCard(2, { streamer: { name: '라이브 이름', is_active: true } }),
       makeCard(3, {
         channel_id: 'other',
-        streamer: { name: '다른 채널', base_value: 100, is_active: true }
+        streamer: { name: '다른 채널', is_active: true }
       })
     ];
     const result = filterAndSortInventoryGroups(buildInventoryModel(cards).groups, {
@@ -214,14 +164,11 @@ describe('inventory filtering and stable group sorting', () => {
         streamer: {
           channel_id: channel,
           name: `스트리머 ${Math.floor(index / 4)}`,
-          base_value: 100 + index,
           is_active: index % 8 === 0
         }
       });
     });
-    const model = buildInventoryModel(cards, {
-      pendingCardIds: cards.filter((card) => card.id % 101 === 0).map((card) => card.id)
-    });
+    const model = buildInventoryModel(cards);
     const visible = filterAndSortInventoryGroups(model.groups, { sortBy: 'count-desc' });
     const allKeys = getSelectableKeys(visible);
 

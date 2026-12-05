@@ -68,7 +68,7 @@ const groups: { category: AchievementCategory; icon: string; color: string; entr
     { code: 'album_deep_shelves', name: '티끌 모아 태산', tier: 'platinum',
       description: '스트리머 100종을 포함해 카드 천 장을 보관하세요.',
       goal: together({ 'inventory.card_count': 1000, 'inventory.unique_streamer_count': 100 }), rewards: [drawTicket, points(2500)] },
-    { code: 'album_grand_archive', name: '치카포 카드 박물관', tier: 'legendary',
+    { code: 'album_grand_archive', name: '치카포 Lite 카드 박물관', tier: 'legendary',
       description: '스트리머 200종이 담긴 2,500장 규모의 보관함을 완성하세요.',
       goal: together({ 'inventory.card_count': 2500, 'inventory.unique_streamer_count': 200 }), rewards: [drawTicket, points(5000)] }
   ] },
@@ -90,6 +90,12 @@ const groups: { category: AchievementCategory; icon: string; color: string; entr
       goal: together({ 'card.fused.count': 60, 'inventory.star.5.count': 2 }), rewards: [drawTicket, points(3000)] }
   ] },
   { category: 'economy', icon: 'Palette', color: '#db2777', entries: [
+    { code: 'lite_sale_fragments', name: '조각 수집가', tier: 'silver',
+      description: '보관함 직접 판매로 티켓 조각 15개를 모으세요.',
+      goal: counter('card.sold.fragments', 15), rewards: [playTickets(1)] },
+    { code: 'lite_sale_tickets', name: '다음 소환 준비', tier: 'gold',
+      description: '보관함 직접 판매로 무료 뽑기권 10장을 만드세요.',
+      goal: counter('card.sold.tickets', 10), rewards: [drawTicket] },
     { code: 'economy_clear_a_shelf', name: '보관함 대청소', tier: 'bronze',
       description: '보관함 판매로 카드 스무 장을 정리하세요.',
       goal: counter('card.sold.count', 20), rewards: [points(800)] },
@@ -105,43 +111,6 @@ const groups: { category: AchievementCategory; icon: string; color: string; entr
     { code: 'economy_display_case', name: '옷이 날개', tier: 'platinum',
       description: '보유 카드에 테두리 세 개와 이름 이펙트 두 개를 장착하세요.',
       goal: together({ 'inventory.border_equipped_count': 3, 'inventory.name_effect_equipped_count': 2 }), rewards: [drawTicket] }
-  ] },
-  { category: 'trade', icon: 'Handshake', color: '#0284c7', entries: [
-    { code: 'trade_first_handshake', name: '첫 악수', tier: 'bronze',
-      description: '다른 수집가와 첫 1:1 교환을 성사시키세요.',
-      goal: counter('trade.completed.count', 1), rewards: [points(700)] },
-    { code: 'trade_regular_guest', name: '교환대 단골', tier: 'silver',
-      description: '1:1 교환을 열 번 성사시키세요.',
-      goal: counter('trade.completed.count', 10), rewards: [points(1500)] },
-    { code: 'trade_album_swap', name: '누이 좋고 매부 좋고', tier: 'silver',
-      description: '교환 다섯 번을 성사시키고 스트리머 카드 20종을 보유하세요.',
-      goal: together({ 'trade.completed.count': 5, 'inventory.unique_streamer_count': 20 }), rewards: [playTickets(1)] },
-    { code: 'trade_neighbors', name: '발이 넓은 수집가', tier: 'gold',
-      description: '친구 다섯 명을 사귀고 누적 교환 12회를 달성하세요.',
-      goal: together({ 'community.friend_count': 5, 'trade.completed.count': 12 }), rewards: [points(2300)] },
-    { code: 'trade_exchange_desk', name: '교환대에서 장터까지', tier: 'platinum',
-      description: '1:1 교환 50회와 오픈마켓 판매 완료 다섯 건을 기록하세요.',
-      goal: together({ 'trade.completed.count': 50, 'market.sold_listing_count': 5 }), rewards: [drawTicket] }
-  ] },
-  { category: 'market', icon: 'Store', color: '#0f766e', entries: [
-    { code: 'market_first_receipt', name: '마수걸이', tier: 'bronze',
-      description: '오픈마켓에 올린 카드의 판매를 처음으로 완료하세요.',
-      goal: snapshot('market.sold_listing_count', 1), rewards: [points(800)] },
-    { code: 'market_wish_list', name: '눈독 들인 카드', tier: 'silver',
-      description: '마켓 관심 알림 두 개를 설정하고 구매 한 건을 완료하세요.',
-      goal: together({ 'market.watch_count': 2, 'market.bought_listing_count': 1 }), rewards: [points(1300)] },
-    { code: 'market_both_sides', name: '주거니 받거니', tier: 'silver',
-      description: '오픈마켓에서 구매와 판매를 각각 세 건 완료하세요.',
-      goal: together({ 'market.bought_listing_count': 3, 'market.sold_listing_count': 3 }), rewards: [points(1800)] },
-    { code: 'market_two_price_tags', name: '두 가지 가격표', tier: 'silver',
-      description: '고정가 판매와 경매를 한 건씩 동시에 열어 두세요.',
-      goal: together({ 'market.active_fixed_listing_count': 1, 'market.active_auction_listing_count': 1 }), rewards: [points(900)] },
-    { code: 'market_bidding_card', name: '경매는 눈치 싸움', tier: 'gold',
-      description: '경매에 세 번 입찰하고 오픈마켓에서 카드 구매 다섯 건을 완료하세요.',
-      goal: together({ 'market.bid.count': 3, 'market.bought_listing_count': 5 }), rewards: [points(2000)] },
-    { code: 'market_long_ledger', name: '장터 터줏대감', tier: 'platinum',
-      description: '마켓 판매 25건과 구매 10건이 담긴 거래 장부를 만드세요.',
-      goal: together({ 'market.sold_listing_count': 25, 'market.bought_listing_count': 10 }), rewards: [drawTicket, points(1500)] }
   ] },
   { category: 'minigame', icon: 'Gamepad2', color: '#7c3aed', entries: [
     { code: 'arcade_quiz_eye', name: '흐릿해도 알아요', tier: 'silver',
@@ -207,10 +176,6 @@ const groups: { category: AchievementCategory; icon: string; color: string; entr
       hint: '팬과 게스트를 맞이하고 출연 순서까지 기억해 보세요.',
       goal: together({ 'minigame.success.fan_meeting.count': 10, 'minigame.success.streamer_catch.count': 10,
         'minigame.success.sequence_relay.count': 10 }), rewards: [playTickets(2), points(1500)] },
-    { code: 'secret_trade_triangle', name: '거래의 고수', tier: 'gold',
-      description: '1:1 교환과 오픈마켓 구매·판매를 각각 다섯 번 완료하세요.',
-      hint: '카드가 오가는 방법은 한 가지가 아닙니다.',
-      goal: together({ 'trade.completed.count': 5, 'market.bought_listing_count': 5, 'market.sold_listing_count': 5 }), rewards: [points(2700)] },
     { code: 'secret_mission_souvenir', name: '두 마리 토끼', tier: 'platinum',
       description: '한 주의 미션 보상을 모두 받은 기록과 즐겨찾기 열 장을 모으세요.',
       hint: '주간 도장을 완성하고 즐겨찾기 진열장도 채워 보세요.',
@@ -251,31 +216,9 @@ const legendaryByCategory: Partial<Record<AchievementCategory, Omit<Entry, 'tier
     { code: 'legend_runway', name: '오늘은 패션쇼',
       description: '보유 카드에 테두리 25개와 이름 이펙트 25개를 동시에 장착하세요.',
       goal: together({ 'inventory.border_equipped_count': 25, 'inventory.name_effect_equipped_count': 25 }), rewards: [drawTickets(2), points(10000)] },
-    { code: 'legend_nest_egg', name: '소문난 알부자',
-      description: '포인트 잔액 500만 P와 총자산 2,500만 P를 동시에 달성하세요.',
-      goal: together({ 'user.point_balance': 5000000, 'user.total_asset': 25000000 }), rewards: [drawTickets(4), points(15000)] },
     { code: 'legend_shop_turnover', name: '비우고 또 채우고',
       description: '보관함에서 카드 3,000장을 판매하고 꾸미기 상점에서 40번 구매하세요.',
       goal: together({ 'card.sold.count': 3000, 'shop.purchase.count': 40 }), rewards: [drawTickets(2), points(12000)] }
-  ],
-  trade: [
-    { code: 'legend_thousand_handshakes', name: '천 번의 악수',
-      description: '다른 수집가와 1:1 교환을 1,000번 성사시키세요.',
-      goal: counter('trade.completed.count', 1000), rewards: [drawTickets(3), points(15000)] },
-    { code: 'legend_trade_circle', name: '전국구 마당발',
-      description: '친구 30명을 사귀고 1:1 교환 300회와 오픈마켓 판매 75건을 달성하세요.',
-      goal: together({ 'community.friend_count': 30, 'trade.completed.count': 300, 'market.sale.count': 75 }), rewards: [drawTickets(2), points(12000)] }
-  ],
-  market: [
-    { code: 'legend_market_customers', name: '천객만래',
-      description: '오픈마켓에서 서로 다른 수집가 100명에게 카드를 판매하세요.',
-      goal: snapshot('market.distinct_buyer_count', 100), rewards: [drawTickets(3), points(15000)] },
-    { code: 'legend_market_scout', name: '발품의 달인',
-      description: '오픈마켓에서 서로 다른 판매자 75명에게 카드를 사고, 스트리머 카드 500종을 보유하세요.',
-      goal: together({ 'market.distinct_seller_count': 75, 'inventory.unique_streamer_count': 500 }), rewards: [drawTickets(2), points(12000)] },
-    { code: 'legend_market_volume', name: '장터의 큰손',
-      description: '오픈마켓에서 카드를 산 거래와 판 거래를 각각 500건 완료하세요.',
-      goal: together({ 'market.purchase.count': 500, 'market.sale.count': 500 }), rewards: [drawTickets(4), points(16000)] }
   ],
   minigame: [
     { code: 'legend_arcade_champion', name: '오락실 끝판왕',
@@ -312,11 +255,6 @@ const legendaryByCategory: Partial<Record<AchievementCategory, Omit<Entry, 'tier
       description: '시리얼 1번 카드 50장과 5성 카드 50장을 한 보관함에 모으세요.',
       hint: '맨 처음 나온 카드와 끝까지 키운 카드를 한자리에 모아 보세요.',
       goal: together({ 'inventory.low_serial.1.count': 50, 'inventory.star.5.count': 50 }), rewards: [drawTicket] },
-    { code: 'legend_jack_of_all_trades', name: '못하는 게 뭐야?',
-      description: '1:1 교환 500회, 미니게임 1,000승, 한계돌파 1,000회와 주간 미션 12주 완주를 모두 달성하세요.',
-      hint: '교환대, 오락실, 한계돌파, 주간 미션에서 두루 실력을 쌓아 보세요.',
-      goal: together({ 'trade.completed.count': 500, 'minigame.success.count': 1000,
-        'card.fused.count': 1000, 'weekly_mission.full_week_count': 12 }), rewards: [points(8000), playTickets(2)] }
   ]
 };
 

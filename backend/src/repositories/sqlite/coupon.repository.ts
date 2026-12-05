@@ -8,18 +8,15 @@ import {
   IReportRepository,
   IAnnouncementRepository,
   IUserCardRepository,
-  ITradeRepository,
   INotificationRepository,
   ISystemConfigRepository,
   User,
-  UserRanking,
   Streamer,
   StreamerScheduleResult,
   Coupon,
   CouponRedeemResult,
   CardReport,
   Announcement,
-  Trade,
   AppNotification
 } from '../interfaces';
 import { couponToRewards, parseCouponRewards, rewardsToJson } from '../../utils/couponRewards';

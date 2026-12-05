@@ -67,10 +67,10 @@ describe('MysqlUserCardRepository.updateSettingsBulk query bounds', () => {
     expect(favoriteCaseCall?.slice(1)).toEqual([3, 6, 4, 7, 'user-1', 3, 4]);
   });
 
-  it('잠금 SELECT에 pending market 재검사를 포함한다', async () => {
+  it('잠금은 소유권을 재검사한다', async () => {
     mocks.tx.all.mockResolvedValue([
-      { id: 1, favorite_order: null, pending_market: 0 },
-      { id: 2, favorite_order: null, pending_market: 1 }
+      { id: 1, favorite_order: null },
+      { id: 2, favorite_order: null }
     ]);
     const repository = new MysqlUserCardRepository();
 
@@ -79,8 +79,8 @@ describe('MysqlUserCardRepository.updateSettingsBulk query bounds', () => {
       { card_id: 2, value: true }
     ]);
 
-    expect(succeeded).toEqual([1]);
-    expect(String(mocks.tx.all.mock.calls[0][0])).toContain("ml.status = 'PENDING'");
+    expect(succeeded).toEqual([1, 2]);
+    expect(String(mocks.tx.all.mock.calls[0][0])).toContain("uc.user_id = ?");
     expect(mocks.tx.run).toHaveBeenCalledTimes(1);
   });
 });

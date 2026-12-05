@@ -101,6 +101,11 @@ const findEquivalentImageBlindKeys = async (userId: string, imageKey: string): P
   return Array.from(keys).filter(Boolean);
 };
 
+export async function isUserImageBlinded(userId: string, imageUrl: string): Promise<boolean> {
+  const key = normalizeImageBlindKey(imageUrl);
+  return key !== '' && (await findEquivalentImageBlindKeys(userId, key)).length > 0;
+}
+
 export const removeUserImageBlind = async (userId: string, imageKeyOrUrl: string): Promise<boolean> => {
   const imageKey = normalizeImageBlindKey(imageKeyOrUrl);
   if (!imageKey) return false;

@@ -6,17 +6,14 @@ import {
   IReportRepository,
   IAnnouncementRepository,
   IUserCardRepository,
-  ITradeRepository,
   INotificationRepository,
   ISystemConfigRepository,
   User,
-  UserRanking,
   Streamer,
   StreamerScheduleResult,
   Coupon,
   CardReport,
   Announcement,
-  Trade,
   AppNotification
 } from '../interfaces';
 

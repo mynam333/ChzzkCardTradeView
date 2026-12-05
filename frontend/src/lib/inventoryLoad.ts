@@ -1,11 +1,3 @@
-export type InventoryAvailabilityState = 'loading' | 'ready' | 'error';
-
-export type InventoryReservations = {
-  cards: Record<string, number>;
-  cardsByStar: Record<string, number>;
-  points: number;
-};
-
 type CompactInventoryPayload = {
   version: 1;
   cards: unknown[];
@@ -118,32 +110,6 @@ export const normalizeInventoryCardIds = <T extends { id: unknown }>(cards: read
   return typeof card.id === 'number' ? card as T & { id: number } : { ...card, id };
 });
 
-export const normalizePendingMarketCardIds = (
-  listings: readonly { status?: unknown; user_card_id?: unknown }[]
-) => {
-  const ids = new Set<number>();
-  for (const listing of listings) {
-    if (listing.status !== 'PENDING') continue;
-    const id = Number(listing.user_card_id);
-    if (!Number.isSafeInteger(id) || id <= 0) throw new TypeError('Invalid pending market card id');
-    ids.add(id);
-  }
-  return Array.from(ids);
-};
-
-type TradeOffer = {
-  cards?: Array<{ channel_id?: string; star?: number | null; count?: number }>;
-  point?: number;
-};
-
-type ActiveTrade = {
-  sender_id?: string;
-  receiver_id?: string;
-  status?: string;
-  sender_offer?: TradeOffer;
-  receiver_offer?: TradeOffer;
-};
-
 export class InventoryLoadHttpError extends Error {
   status: number;
 
@@ -179,34 +145,4 @@ export const loadJsonWithDeadline = async <T>(
     globalThis.clearTimeout(timeout);
     options.parentSignal?.removeEventListener('abort', abortFromParent);
   }
-};
-
-export const buildInventoryReservations = (
-  trades: readonly ActiveTrade[],
-  userId: string
-): InventoryReservations => {
-  const cards: Record<string, number> = {};
-  const cardsByStar: Record<string, number> = {};
-  let points = 0;
-
-  const reserve = (offer?: TradeOffer) => {
-    if (!offer) return;
-    for (const card of offer.cards || []) {
-      const channelId = String(card.channel_id || '').trim();
-      const count = Math.max(0, Math.floor(Number(card.count) || 0));
-      if (!channelId || count === 0) continue;
-      const star = Math.max(0, Math.floor(Number(card.star) || 0));
-      cards[channelId] = (cards[channelId] || 0) + count;
-      const groupKey = `${channelId}#${star}`;
-      cardsByStar[groupKey] = (cardsByStar[groupKey] || 0) + count;
-    }
-    points += Math.max(0, Math.floor(Number(offer.point) || 0));
-  };
-
-  for (const trade of trades) {
-    if (trade.sender_id === userId) reserve(trade.sender_offer);
-    if (trade.receiver_id === userId && trade.status === 'CONFIRMED') reserve(trade.receiver_offer);
-  }
-
-  return { cards, cardsByStar, points };
 };

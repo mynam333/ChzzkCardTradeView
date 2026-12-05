@@ -21,7 +21,7 @@ const DEFAULT_TICKET_CHARGE_INTERVAL_MINUTES = 240; // 4시간
 const MAX_TICKETS = 5;
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const DAILY_MINIGAMES = ['quiz', 'match', ...ACTION_GAMES] as const;
-const LEGACY_MINIGAMES = ['puzzle', 'value_duel', 'crop_detective'] as const;
+const LEGACY_MINIGAMES = ['puzzle', 'crop_detective'] as const;
 const ALL_MINIGAMES: readonly string[] = [...DAILY_MINIGAMES, ...LEGACY_MINIGAMES];
 const MINIGAME_VALIDATION_VERSION = 1;
 // Capture before authentication/database work. A body/header cannot supply this timestamp.
@@ -53,9 +53,6 @@ const QUIZ_ROUND_COUNT = 5;
 const QUIZ_CHOICES = 2;
 const QUIZ_ROUND_TIME_MS = 10_000;
 const QUIZ_MIN_CORRECT = 3;
-const VALUE_DUEL_ROUND_COUNT = 5;
-const VALUE_DUEL_ROUND_TIME_MS = 10_000;
-const VALUE_DUEL_MIN_CORRECT = 3;
 const CROP_DETECTIVE_ROUND_COUNT = 5;
 const CROP_DETECTIVE_ROUND_TIME_MS = 10_000;
 const CROP_DETECTIVE_MIN_CORRECT = 3;
@@ -140,7 +137,7 @@ const scheduleMinigameSessionExpiry = (force = false): Promise<void> | null => {
 const getGamePlayLimitMs = (gameType: DailyMinigameType): number => {
   if (isActionGame(gameType)) return ACTION_GAME_PLAY_MS[gameType];
   if (gameType === 'puzzle') return PUZZLE_TIME_LIMIT_MS;
-  if (gameType === 'quiz' || gameType === 'value_duel' || gameType === 'crop_detective') return ROUND_GAME_SESSION_LIMIT_MS;
+  if (gameType === 'quiz' || gameType === 'crop_detective') return ROUND_GAME_SESSION_LIMIT_MS;
   return MATCH_TIME_LIMIT_MS;
 };
 
@@ -363,12 +360,11 @@ const getMatchTargetChannelIds = (target: any): string[] => {
   return [];
 };
 
-const isRoundGameType = (gameType: string): gameType is 'quiz' | 'value_duel' | 'crop_detective' =>
-  gameType === 'quiz' || gameType === 'value_duel' || gameType === 'crop_detective';
+const isRoundGameType = (gameType: string): gameType is 'quiz' | 'crop_detective' =>
+  gameType === 'quiz' || gameType === 'crop_detective';
 
 const getRoundTimeLimitMs = (gameType: string): number => {
   if (gameType === 'quiz') return QUIZ_ROUND_TIME_MS;
-  if (gameType === 'value_duel') return VALUE_DUEL_ROUND_TIME_MS;
   if (gameType === 'crop_detective') return CROP_DETECTIVE_ROUND_TIME_MS;
   return 0;
 };
@@ -435,44 +431,6 @@ const scoreQuizAnswers = (answers: RoundAnswer[], target: any): RoundScore => {
   };
 };
 
-const getValueDuelCorrectIds = (round: any): string[] => {
-  const leftValue = Number(round?.left?.base_value);
-  const rightValue = Number(round?.right?.base_value);
-  if (!Number.isFinite(leftValue) || !Number.isFinite(rightValue)) return [];
-  if (leftValue === rightValue) return [round.left.channel_id, round.right.channel_id].filter(Boolean);
-  return [leftValue > rightValue ? round.left?.channel_id : round.right?.channel_id].filter(Boolean);
-};
-
-const scoreValueDuelAnswers = (answers: RoundAnswer[], target: any): RoundScore => {
-  const rounds = Array.isArray(target?.rounds) ? target.rounds : [];
-  if (rounds.length !== VALUE_DUEL_ROUND_COUNT) {
-    return { valid: false, reason: '시세 듀얼 문제 데이터가 올바르지 않습니다.', correctCount: 0, totalRounds: VALUE_DUEL_ROUND_COUNT, selectedCount: 0, perfect: false };
-  }
-  const answerMap = getRoundAnswerMap(answers);
-  let correctCount = 0;
-
-  for (let index = 0; index < rounds.length; index += 1) {
-    const round = rounds[index];
-    if (Number(round?.round) !== index || !round?.left?.channel_id || !round?.right?.channel_id) {
-      return { valid: false, reason: '시세 듀얼 라운드 데이터가 올바르지 않습니다.', correctCount: 0, totalRounds: rounds.length, selectedCount: answerMap.size, perfect: false };
-    }
-    const selected = answerMap.get(index);
-    if (!selected) continue;
-    if (selected !== round.left.channel_id && selected !== round.right.channel_id) {
-      return { valid: false, reason: '보기 외 선택값이 포함되어 있습니다.', correctCount: 0, totalRounds: rounds.length, selectedCount: answerMap.size, perfect: false };
-    }
-    if (getValueDuelCorrectIds(round).includes(selected)) correctCount += 1;
-  }
-
-  return {
-    valid: true,
-    correctCount,
-    totalRounds: rounds.length,
-    selectedCount: answerMap.size,
-    perfect: correctCount === rounds.length
-  };
-};
-
 const scoreCropDetectiveAnswers = (answers: RoundAnswer[], target: any): RoundScore => {
   const rounds = Array.isArray(target?.rounds) ? target.rounds : [];
   if (rounds.length !== CROP_DETECTIVE_ROUND_COUNT) {
@@ -507,7 +465,6 @@ const scoreCropDetectiveAnswers = (answers: RoundAnswer[], target: any): RoundSc
 
 const scoreRoundGameAnswers = (gameType: string, answers: RoundAnswer[], target: any): RoundScore => {
   if (gameType === 'quiz') return scoreQuizAnswers(answers, target);
-  if (gameType === 'value_duel') return scoreValueDuelAnswers(answers, target);
   if (gameType === 'crop_detective') return scoreCropDetectiveAnswers(answers, target);
   return { valid: false, reason: '라운드형 미니게임이 아닙니다.', correctCount: 0, totalRounds: 0, selectedCount: 0, perfect: false };
 };
@@ -537,13 +494,6 @@ const getStoredRoundDeadline = (session: MinigameSession): string | null => {
   if (session.game_type === 'crop_detective') {
     const outcomes = Array.isArray(progress?.round_outcomes) ? progress.round_outcomes : [];
     if (progress?.round_image_armed_round !== outcomes.length) return null;
-  }
-  if (
-    session.game_type === 'value_duel' &&
-    Object.prototype.hasOwnProperty.call(progress, 'round_started_round')
-  ) {
-    const outcomes = Array.isArray(progress?.round_outcomes) ? progress.round_outcomes : [];
-    if (progress?.round_started_round !== outcomes.length) return null;
   }
   const rawDeadline = String(progress?.round_deadline_at || '').trim();
   return rawDeadline && Number.isFinite(new Date(rawDeadline).getTime()) ? rawDeadline : null;
@@ -649,10 +599,9 @@ const buildCardOption = (streamer: any, star: number) => {
 
 const buildValuedCardOption = (streamer: any, star: number) => ({
   ...buildCardOption(streamer, star),
-  base_value: Number(streamer.base_value || 0)
 });
 
-const stripCardValue = (card: any) => ({
+const publicCardChoice = (card: any) => ({
   channel_id: card.channel_id,
   name: card.name,
   image_url: card.image_url,
@@ -690,13 +639,6 @@ const buildPublicRound = (gameType: string, rawRound: any, sessionId: string, us
     }
   }
 
-  if (gameType === 'value_duel') {
-    const left = stripCardValue(rawRound?.left || {});
-    const right = stripCardValue(rawRound?.right || {});
-    if (!left.channel_id || !right.channel_id || left.channel_id === right.channel_id) return null;
-    return { round, left, right };
-  }
-
   if (gameType === 'crop_detective') {
     const crop = rawRound?.crop || {};
     const rotation = normalizeRotation(crop.rotation ?? 0);
@@ -704,7 +646,7 @@ const buildPublicRound = (gameType: string, rawRound: any, sessionId: string, us
     const y = Number(crop.y);
     const size = Number(crop.size);
     const sourceImageUrl = String(rawRound?.source_image_url || '').trim();
-    const choices = Array.isArray(rawRound?.choices) ? rawRound.choices.map(stripCardValue) : [];
+    const choices = Array.isArray(rawRound?.choices) ? rawRound.choices.map(publicCardChoice) : [];
     if (
       !sourceImageUrl || !Number.isFinite(x) || !Number.isFinite(y) ||
       !Number.isFinite(size) || !Number.isFinite(rotation) ||
@@ -765,7 +707,6 @@ const getPlayableImageCards = (streamers: any[], imageBlindKeys = new Set<string
           image_url: imageUrl,
           fallback_image_url: getDistinctFallbackImageUrl(imageUrl, streamer.logo_url),
           star,
-          base_value: Number(streamer.base_value || 0)
         }
       };
     }).filter(Boolean) as Array<{ streamer: any; card: any }>
@@ -1297,32 +1238,6 @@ export const startMinigame = async (req: AuthenticatedRequest, res: Response) =>
           logo_url: card.logo_url
         }))
       };
-    } else if (game_type === 'value_duel') {
-      const candidates = getUniquePlayableImageCards(streamers, userImageBlindKeys)
-        .filter((card) => Number.isFinite(Number(card.base_value)));
-      if (candidates.length < 2) {
-        return res.status(400).json({ error: 'BadRequest', message: '출제 가능한 시세 듀얼 카드가 부족합니다. (최소 2명 필요)' });
-      }
-
-      const rounds = Array.from({ length: VALUE_DUEL_ROUND_COUNT }, (_, roundIndex) => {
-        const pool = shuffle(candidates);
-        const left = pool[0];
-        const right = pool.find((card) => card.channel_id !== left.channel_id) || pool[1];
-        return {
-          round: roundIndex,
-          left,
-          right
-        };
-      });
-
-      targetData = { rounds };
-      gameData = {
-        rounds: rounds.map((round) => ({
-          round: round.round,
-          left: stripCardValue(round.left),
-          right: stripCardValue(round.right)
-        }))
-      };
     } else if (game_type === 'crop_detective') {
       const candidates = getUniquePlayableImageCards(streamers, userImageBlindKeys);
       if (candidates.length < CROP_DETECTIVE_CHOICES) {
@@ -1335,7 +1250,7 @@ export const startMinigame = async (req: AuthenticatedRequest, res: Response) =>
         const distractors = shuffle(candidates)
           .filter((card) => card.channel_id !== answer.channel_id)
           .slice(0, CROP_DETECTIVE_CHOICES - 1);
-        const choices = shuffle([answer, ...distractors]).map(stripCardValue);
+        const choices = shuffle([answer, ...distractors]).map(publicCardChoice);
         return {
           round: roundIndex,
           answer_channel_id: answer.channel_id,
@@ -1404,7 +1319,6 @@ export const startMinigame = async (req: AuthenticatedRequest, res: Response) =>
           ? {
               round_deadline_at: initialRoundDeadlineAt,
               ...(game_type === 'crop_detective' ? { round_image_armed_round: null } : {}),
-              ...(game_type === 'value_duel' ? { round_started_round: 0 } : {})
             }
           : {})
       }),
@@ -1768,13 +1682,9 @@ export const submitMinigameResult = async (req: AuthenticatedRequest, res: Respo
       const limitMs = ROUND_GAME_SESSION_LIMIT_MS;
       const minCorrect = session.game_type === 'quiz'
         ? QUIZ_MIN_CORRECT
-        : session.game_type === 'value_duel'
-          ? VALUE_DUEL_MIN_CORRECT
           : CROP_DETECTIVE_MIN_CORRECT;
       const gameLabel = session.game_type === 'quiz'
         ? '인물 퀴즈'
-        : session.game_type === 'value_duel'
-          ? '시세 듀얼'
           : '카드 확대 탐정';
 
       if (exceededTimeLimit(COUNTDOWN_MS + limitMs)) {
@@ -1980,31 +1890,21 @@ export const checkMinigameRoundAnswer = async (req: AuthenticatedRequest, res: R
       return res.status(400).json({ error: 'BadRequest', message: '존재하지 않는 라운드입니다.' });
     }
 
-    let correctChannelIds: string[] = [];
-    let choiceIds: string[] = [];
-    if (session.game_type === 'value_duel') {
-      choiceIds = [roundData.left?.channel_id, roundData.right?.channel_id]
-        .map((id) => String(id || '').trim())
-        .filter(Boolean);
-      correctChannelIds = getValueDuelCorrectIds(roundData);
-    } else {
-      const choices = Array.isArray(roundData?.choices) ? roundData.choices : [];
-      choiceIds = choices.map((choice: any) => String(choice?.channel_id || '').trim()).filter(Boolean);
-      correctChannelIds = [String(roundData.answer_channel_id || '').trim()].filter(Boolean);
-    }
+    const choices = Array.isArray(roundData?.choices) ? roundData.choices : [];
+    const choiceIds = choices.map((choice: any) => String(choice?.channel_id || '').trim()).filter(Boolean);
+    const correctChannelIds = [String(roundData.answer_channel_id || '').trim()].filter(Boolean);
     if (!timedOut && !choiceIds.includes(selectedChannelId)) {
       return res.status(400).json({ error: 'BadRequest', message: '보기 외 선택값입니다.' });
     }
 
     const hasNextRound = round + 1 < rounds.length;
-    const deferValueDuelNextRound = !practiceMode && session.game_type === 'value_duel';
-    const nextPublicRound = hasNextRound && !deferValueDuelNextRound
+    const nextPublicRound = hasNextRound
       ? buildPublicRound(session.game_type, rounds[round + 1], session.id, userId)
       : null;
-    const nextRoundDeadlineAt = !practiceMode && hasNextRound && !deferValueDuelNextRound
+    const nextRoundDeadlineAt = !practiceMode && hasNextRound
       ? session.game_type === 'crop_detective' ? null : createRoundDeadline(session.game_type)
       : null;
-    if (hasNextRound && !deferValueDuelNextRound && !nextPublicRound) {
+    if (hasNextRound && !nextPublicRound) {
       return res.status(500).json({
         error: 'InternalServerError',
         message: '서버가 다음 라운드를 안전하게 발급하지 못했습니다.'
@@ -2036,7 +1936,7 @@ export const checkMinigameRoundAnswer = async (req: AuthenticatedRequest, res: R
         const storedOutcomes = getStoredRoundOutcomes(recordResult.session);
         const authoritativeNextRoundIndex = storedOutcomes.length;
         authoritativeHasNextRound = authoritativeNextRoundIndex < rounds.length;
-        issuedNextRound = authoritativeHasNextRound && !deferValueDuelNextRound
+        issuedNextRound = authoritativeHasNextRound
           ? buildPublicRound(session.game_type, rounds[authoritativeNextRoundIndex], session.id, userId)
           : null;
       }
@@ -2053,109 +1953,10 @@ export const checkMinigameRoundAnswer = async (req: AuthenticatedRequest, res: R
         server_now: new Date().toISOString(),
         next_round: issuedNextRound,
         next_round_deadline_at: authoritativeNextRoundDeadlineAt,
-        ...(session.game_type === 'value_duel'
-          ? { has_next_round: authoritativeHasNextRound }
-          : {})
       } : {})
     });
   } catch (err: any) {
     console.error('[MinigameController] round check error:', err);
     return res.status(500).json({ error: 'InternalServerError', message: '라운드 결과 확인 중 오류가 발생했습니다.' });
-  }
-};
-
-export const startMinigameRound = async (req: AuthenticatedRequest, res: Response) => {
-  const userId = req.user?.id;
-  if (!userId) return res.status(401).json({ error: 'Unauthorized', message: '로그인이 필요합니다.' });
-
-  const sessionId = String(req.body?.session_id || '').trim();
-  const round = Number(req.body?.round);
-  if (!sessionId || !Number.isInteger(round) || round < 0) {
-    return res.status(400).json({ error: 'BadRequest', message: '시작할 라운드 정보가 올바르지 않습니다.' });
-  }
-
-  try {
-    const session = await minigameRepository.findSessionById(sessionId);
-    if (!session) {
-      return res.status(404).json({ error: 'NotFound', message: '유효하지 않은 미니게임 세션입니다.' });
-    }
-    if (session.user_id !== userId) {
-      return res.status(403).json({ error: 'Forbidden', message: '잘못된 세션 소유권입니다.' });
-    }
-    if (session.status !== 'STARTED') {
-      return res.status(409).json({ error: 'MinigameSessionClosed', message: '이미 처리되었거나 만료된 세션입니다.' });
-    }
-    if (session.game_type !== 'value_duel') {
-      return res.status(400).json({ error: 'BadRequest', message: '시세 듀얼 라운드만 직접 시작할 수 있습니다.' });
-    }
-
-    const target = parseDbJson<any>(session.target_data, {});
-    if (target.practice_mode === true) {
-      return res.status(400).json({ error: 'BadRequest', message: '보상형 시세 듀얼 세션이 아닙니다.' });
-    }
-    if (isLegacyUnverifiablePaidSession(session, target)) {
-      return res.status(409).json({
-        error: 'LegacyMinigameSession',
-        message: '이전 검증 방식으로 발급된 미니게임은 새 라운드를 시작할 수 없습니다.'
-      });
-    }
-    const targetValidation = scoreValueDuelAnswers([], target);
-    if (!targetValidation.valid) {
-      return res.status(409).json({
-        error: 'InvalidMinigameSession',
-        message: targetValidation.reason || '시세 듀얼 문제 데이터가 올바르지 않습니다.'
-      });
-    }
-
-    const proposedDeadline = createRoundDeadline('value_duel');
-    if (!proposedDeadline) {
-      return res.status(500).json({ error: 'InternalServerError', message: '라운드 마감 시간을 생성하지 못했습니다.' });
-    }
-    const armResult = await minigameRepository.armRoundDeadline(
-      sessionId,
-      userId,
-      round,
-      proposedDeadline
-    );
-    if (!armResult.ok || !armResult.session) {
-      const deadlineExpired = /시간|마감|만료|deadline|expired/i.test(String(armResult.reason || ''));
-      return res.status(409).json({
-        error: deadlineExpired ? 'RoundTimeExpired' : 'RoundStartConflict',
-        message: armResult.reason || '현재 라운드를 시작할 수 없습니다.'
-      });
-    }
-
-    const authoritativeSession = armResult.session;
-    const authoritativeTarget = parseDbJson<any>(authoritativeSession.target_data, {});
-    const authoritativeRounds = Array.isArray(authoritativeTarget?.rounds)
-      ? authoritativeTarget.rounds
-      : [];
-    const authoritativeOutcomes = getStoredRoundOutcomes(authoritativeSession);
-    const deadline = getStoredRoundDeadline(authoritativeSession);
-    const roundData = authoritativeOutcomes.length === round
-      ? buildPublicRound('value_duel', authoritativeRounds[round], sessionId, userId)
-      : null;
-    if (
-      authoritativeRounds.length !== VALUE_DUEL_ROUND_COUNT ||
-      !deadline ||
-      !roundData
-    ) {
-      return res.status(409).json({
-        error: 'InvalidMinigameRoundState',
-        message: '서버에 저장된 시세 듀얼 라운드 상태가 올바르지 않습니다.'
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      round,
-      round_data: roundData,
-      round_deadline_at: deadline,
-      server_now: new Date().toISOString(),
-      total_rounds: authoritativeRounds.length
-    });
-  } catch (err: any) {
-    console.error('[MinigameController] round start error:', err);
-    return res.status(500).json({ error: 'InternalServerError', message: '라운드 시작 중 오류가 발생했습니다.' });
   }
 };

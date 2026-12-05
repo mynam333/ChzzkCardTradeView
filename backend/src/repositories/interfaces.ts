@@ -9,6 +9,7 @@ export interface User {
   last_free_draw: string | null;
   free_draw_tickets?: number;
   bonus_free_draw_tickets?: number;
+  ticket_fragments?: number;
   banned_until: string | null;
   ban_reason?: string | null;
   representative_card_channel_id?: string | null;
@@ -54,15 +55,10 @@ export interface Streamer {
   custom_images?: (string | null)[];
   is_image_banned: boolean;
   follower_count: number;
-  activity_score: number;
-  base_value: number;
   is_active: boolean;
   serial_number?: number;
   broadcast_count?: number;
   broadcast_minutes?: number;
-  chat_count?: number;
-  broadcast_multiplier?: number;
-  prev_value?: number;
   last_broadcast_at?: string | null;
   /** 재등록 시마다 새로 발급되는 불변 생명주기 ID. 오래된 삭제 요청의 재실행을 차단합니다. */
   lifecycle_id?: string;
@@ -70,27 +66,13 @@ export interface Streamer {
   registered_by?: string | null;
 }
 
-// 시세 히스토리 한 점
-export interface ValueHistoryPoint {
-  value: number;
-  recorded_at: string;
-}
-
 // 스케줄러 1주기 계산 결과(스트리머 1명) — 일괄 반영용
 export interface StreamerScheduleResult {
   channel_id: string;
-  prev_value: number;
-  base_value: number;
-  activity_score: number;
-  broadcast_multiplier: number;
   /** 누적 방송 시간 가산(분). 0이면 미가산 */
   add_minutes: number;
   /** 방송 시작 트랜지션 시 1, 아니면 0 */
   add_broadcast_count: number;
-  /** 차감할 채팅 수(0 하한). 집계 도중 유입분 보존을 위해 상대 차감 */
-  consumed_chats: number;
-  /** 이번 주기에 HTTP로 라이브 상태를 폴링했는지 여부 */
-  polled: boolean;
   /** polled === true 일 때만 반영되는 라이브 상태 */
   is_active: boolean;
   /** polled === true 일 때만 반영되는 팔로워 수 */
@@ -249,7 +231,6 @@ export interface IUserRepository {
   updateLastSeen(id: string, seenAt: string): Promise<void>;
   updateRepresentativeCard(id: string, channelId: string | null, star: number | null): Promise<void>;
   updateStatusMessage(id: string, message: string | null): Promise<void>;
-  findRankings(limit: number, keyword?: string, options?: { mode?: 'total' | 'cards'; channelId?: string; star?: number | null }): Promise<UserRanking[]>;
   count(): Promise<number>;
   /** 관리자용 유저 목록(닉네임/ID 부분검색 + 페이지네이션). keyword 비면 전체. */
   listUsers(keyword: string, limit: number, offset: number): Promise<{ users: User[]; total: number }>;
@@ -280,14 +261,6 @@ export interface ITitleRepository {
   equip(userId: string, titleId: number | null): Promise<boolean>;
 }
 
-// 유저 랭킹 응답용 확장 타입 (보유 카드 수 및 자산 합산 포함)
-export interface UserRanking extends User {
-  card_count: number;
-  cards_value: number;
-  total_asset: number;
-  rank?: number;
-}
-
 /** 카드/보관함 화면에서 방송 배지만 갱신할 때 사용하는 경량 상태 행입니다. */
 export interface StreamerLiveStatus {
   channel_id: string;
@@ -299,8 +272,6 @@ export interface IStreamerRepository {
   findAll(): Promise<Streamer[]>;
   /** 전체 프로필/이미지를 제외하고 채널별 방송 여부만 조회합니다. */
   findLiveStatuses(): Promise<StreamerLiveStatus[]>;
-  /** 랭킹·검색 목록용 최소 필드만 조회합니다(커스텀 별 이미지 등 무거운 필드 제외). */
-  findRankingBase(limit?: number): Promise<Streamer[]>;
   findById(channelId: string): Promise<Streamer | null>;
   /** 여러 스트리머를 channel_id 배열로 한 번에 조회합니다(N+1 방지). */
   findByIds(channelIds: string[]): Promise<Streamer[]>;
@@ -318,35 +289,9 @@ export interface IStreamerRepository {
   findMaxSerialNumber(): Promise<number>;
   findAllocatedStreamerSerialNumbers(): Promise<number[]>;
   updateLiveStatus(channelId: string, isActive: boolean, followerCount: number): Promise<void>;
-  incrementBroadcastCount(channelId: string): Promise<void>;
-  /** 방송 중 누적 방송 시간(분)을 증가시킵니다. */
-  incrementBroadcastMinutes(channelId: string, minutes: number): Promise<void>;
-  incrementChatCount(channelId: string, count?: number): Promise<void>;
-  /** 여러 채널의 채팅 카운트를 한 번에 증가시킵니다. */
-  bulkIncrementChatCounts(counts: { channel_id: string; count: number }[]): Promise<void>;
-  /** since 이후의 시세 이력 포인트를 시간순으로 반환합니다(그래프용). */
-  getValueHistory(channelId: string, sinceIso: string): Promise<ValueHistoryPoint[]>;
   count(): Promise<number>;
-  /** 시세 재계산 결과만 원자적으로 반영합니다(chat_count 등 다른 컬럼은 건드리지 않음). */
-  updateValueMetrics(channelId: string, prevValue: number, baseValue: number, activityScore: number, multiplier: number): Promise<void>;
-  /** 스케줄러가 집계에 소비한 만큼만 chat_count를 차감합니다(집계 도중 유입된 채팅 보존). */
-  decrementChatCount(channelId: string, amount: number): Promise<void>;
-  /** 현재 시세를 value_history에 기록하고 오래된 이력을 정리합니다. */
-  recordValueHistory(channelId: string, value: number): Promise<void>;
   /** 스케줄러 1주기 계산 결과를 일괄(단일 트랜잭션/RPC) 반영합니다. */
   bulkApplyScheduleResults(results: StreamerScheduleResult[]): Promise<void>;
-  /** 여러 스트리머의 시세 이력을 한 번에 기록합니다. */
-  bulkRecordValueHistory(points: { channel_id: string; value: number }[]): Promise<void>;
-  /** 지정한 일수보다 오래된 시세 이력을 전 채널 일괄 정리합니다. */
-  pruneValueHistory(olderThanDays: number): Promise<void>;
-  /** 채널별 약 24시간 전 시세 맵을 반환합니다(등락률 계산용). */
-  getValue24hAgoMap(): Promise<Record<string, number>>;
-  /** 지정 채널들의 약 24시간 전 시세 맵을 반환합니다(랭킹 목록 최적화용). */
-  getValue24hAgoMapForChannels(channelIds: string[]): Promise<Record<string, number>>;
-  /** 채널별 약 1시간 전 시세 맵을 반환합니다(1시간 등락 랭킹용). */
-  getValue1hAgoMap(): Promise<Record<string, number>>;
-  /** 지정 채널들의 약 1시간 전 시세 맵을 반환합니다(랭킹 목록 최적화용). */
-  getValue1hAgoMapForChannels(channelIds: string[]): Promise<Record<string, number>>;
   /** 스트리머를 삭제합니다(연관 카드/시세이력/신고는 FK CASCADE로 함께 제거). */
   delete(channelId: string): Promise<void>;
 }
@@ -391,74 +336,6 @@ export interface IAnnouncementRepository {
   delete(id: number): Promise<void>;
 }
 
-// 거래 제안 한쪽의 제시 내용 (카드 묶음 + 포인트)
-export interface TradeOffer {
-  // star: 별(0~5성) 구분. 레거시 데이터는 star가 없을 수 있음(미지정 시 별 무관 처리)
-  cards: {
-    channel_id: string;
-    star?: number;
-    count: number;
-    streamer_name?: string | null;
-    streamer_logo_url?: string | null;
-    cosmetics?: {
-      border?: { id: number; name?: string | null } | null;
-      name_effect?: { id: number; name?: string | null } | null;
-    }[];
-  }[];
-  point: number;
-  /** true일 때만 장착 코스메틱을 카드와 함께 이전합니다. 기본값은 false입니다. */
-  with_cosmetics?: boolean;
-}
-
-export interface Trade {
-  id?: number;
-  sender_id: string;
-  receiver_id: string;
-  sender_offer: TradeOffer;
-  receiver_offer: TradeOffer;
-  // PENDING: 수신자 검토 대기, CONFIRMED: 수신자 동의(제안자 최종승인 대기), ACCEPTED: 체결 완료
-  status: 'PENDING' | 'CONFIRMED' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
-  created_at?: string;
-  updated_at?: string;
-  completed_at?: string | null;
-  // 조회 편의를 위한 비정규화 표시용 필드 (옵션)
-  sender_username?: string;
-  receiver_username?: string;
-}
-
-export interface AdminTradeListOptions {
-  page: number;
-  limit: number;
-  search?: string;
-  status?: Trade['status'] | 'ALL';
-}
-
-export interface AdminTradeListResult {
-  items: Trade[];
-  total: number;
-  page: number;
-  limit: number;
-  total_pages: number;
-}
-
-// 7. 거래(1:1 교환) 리포지토리 인터페이스
-export interface ITradeRepository {
-  create(trade: Pick<Trade, 'sender_id' | 'receiver_id' | 'sender_offer' | 'receiver_offer'>): Promise<Trade>;
-  findById(id: number): Promise<Trade | null>;
-  /** 해당 유저가 보내거나 받은 진행 중(PENDING/CONFIRMED) 거래 목록 */
-  findActiveByUser(userId: string): Promise<Trade[]>;
-  /** 해당 유저의 종료된(ACCEPTED/REJECTED/CANCELLED) 거래 이력 */
-  findHistoryByUser(userId: string, limit: number): Promise<Trade[]>;
-  /** 관리자용 전체 거래 이력 조회. 검색어가 있으면 참여 유저 후보를 먼저 좁힌 뒤 거래 테이블을 조회합니다. */
-  listForAdmin(options: AdminTradeListOptions): Promise<AdminTradeListResult>;
-  updateStatus(id: number, status: Trade['status']): Promise<void>;
-  /** 1단계: 수신자가 조건에 동의 (PENDING → CONFIRMED). actorId는 수신자여야 합니다. */
-  confirm(id: number, actorId: string, options?: { receiverWithCosmetics?: boolean }): Promise<{ ok: boolean; reason: string }>;
-  /** 2단계: 제안자가 최종 승인하여 원자적으로 체결 (CONFIRMED → ACCEPTED). actorId는 제안자여야 합니다. */
-  finalize(id: number, actorId: string): Promise<{ ok: boolean; reason: string }>;
-  countCompleted(): Promise<number>;
-}
-
 // 인앱 알림
 export interface AppNotification {
   id?: number;
@@ -484,6 +361,9 @@ export interface INotificationRepository {
 }
 
 // 6. 유저 보유 카드 리포지토리 인터페이스
+export type CardSaleItem = { channelId: string; star: number; count: number };
+export type CardSaleResult = { fragments_earned: number; ticket_fragments: number; tickets_granted: number };
+
 export interface IUserCardRepository {
   create(card: UserCard): Promise<UserCard>;
   /** 무료권/포인트 차감, 시리얼 채번, 카드 생성을 단일 트랜잭션/RPC로 처리합니다. */
@@ -516,8 +396,7 @@ export interface IUserCardRepository {
     userId: string,
     channelId: string,
     star: number,
-    materials?: { star: number; count: number }[],
-    reservedByStar?: Record<string, number>
+    materials?: { star: number; count: number }[]
   ): Promise<{ ok: boolean; reason: string; newStar?: number }>;
   /** 특정 스트리머 카드의 보유자·별 목록(보상 계산용). */
   findByChannel(channelId: string): Promise<{
@@ -529,10 +408,7 @@ export interface IUserCardRepository {
     name_effect_item_id?: number | null;
   }[]>;
   countByChannelIds(channelIds: string[]): Promise<Record<string, { card_count: number; affected_users: number }>>;
-  /** 특정 스트리머 카드를 모두 삭제하고 삭제된 수를 반환합니다. */
-  deleteByChannel(channelId: string): Promise<number>;
-  /** 카드 삭제와 판매 포인트 가산을 단일 트랜잭션/RPC로 처리합니다. */
-  sellCardsAtomic(userId: string, actions: { channelId: string; star: number; count: number; baseValue: number }[]): Promise<number>;
+  sellCardsAtomic(userId: string, requestId: string, actions: CardSaleItem[]): Promise<CardSaleResult>;
   updateVisibility(userId: string, cardId: number, hidden: boolean): Promise<boolean>;
   updateVisibilityByGroup(userId: string, channelId: string, star: number, hidden: boolean): Promise<number>;
   setFavorite(userId: string, cardId: number, favorite: boolean): Promise<boolean>;
@@ -554,129 +430,8 @@ export interface ISystemConfigRepository {
   set(key: string, value: string): Promise<void>;
 }
 
-// 9. 오픈마켓 (유저 간 카드 거래 장터)
-export interface MarketListing {
-  id?: number;
-  seller_id: string;
-  user_card_id: number;
-  price: number;
-  status: 'PENDING' | 'SOLD' | 'CANCELLED' | 'AUCTION_ENDED';
-  buyer_id: string | null;
-  listing_type?: 'fixed' | 'auction';
-  buy_now_price?: number | null;
-  starting_bid?: number | null;
-  current_bid?: number | null;
-  current_bidder_id?: string | null;
-  my_bid?: number | null;
-  /** 판매자용 진행 중 매물 관리 화면에서만 제공하는 입찰 존재 여부. 금액이나 입찰자 정보는 포함하지 않습니다. */
-  has_bids?: boolean;
-  /** 종료된 개인 거래 이력에서만 제공되는 최고 제시 입찰가. 진행 중/공개 응답에는 포함하지 않습니다. */
-  highest_bid?: number | null;
-  /** 종료된 개인 거래 이력에서만 제공되는 실제 경매 낙찰가. 진행 중/공개 응답에는 포함하지 않습니다. */
-  winning_price?: number | null;
-  auction_ends_at?: string | null;
-  bid_reserved?: number;
-  fee: number;
-  fee_rate?: number;
-  settled_amount: number;
-  with_cosmetics?: boolean;
-  seller_hidden_at?: string | null;
-  created_at?: string;
-  updated_at?: string;
-  // 비정규화 조인 정보
-  seller_username?: string;
-  buyer_username?: string;
-  current_bidder_username?: string;
-  auction_result?: {
-    winning_bid: number;
-    winning_price: number;
-    second_bid: number | null;
-    bidders: Array<{
-      user_id: string;
-      username?: string | null;
-      amount: number;
-      is_winner: boolean;
-    }>;
-  };
-  card?: UserCard & { streamer: Streamer };
-}
-
-export interface MarketWatch {
-  id?: number;
-  user_id: string;
-  channel_id: string;
-  star: number | null;
-  max_price: number | null;
-  created_at?: string;
-  streamer?: Streamer | null;
-}
-
-export interface IMarketRepository {
-  create(listing: {
-    seller_id: string;
-    user_card_id: number;
-    price: number;
-    with_cosmetics?: boolean;
-    listing_type?: 'fixed' | 'auction';
-    buy_now_price?: number | null;
-    starting_bid?: number | null;
-    auction_ends_at?: string | null;
-    fee_rate?: number;
-    max_active_listings?: number;
-  }): Promise<MarketListing>;
-  findById(id: number): Promise<MarketListing | null>;
-  hasBids(listingId: number): Promise<boolean>;
-  /** 판매자가 판매 중인 매물을 취소합니다. 입찰이 생긴 경매는 같은 트랜잭션 안에서 거부해야 합니다. */
-  cancelBySeller(listingId: number, sellerId: string): Promise<{ ok: boolean; reason: 'OK' | 'NOT_FOUND' | 'FORBIDDEN' | 'NOT_PENDING' | 'AUCTION_HAS_BIDS' }>;
-  /** 종료된 개인 거래 이력에서만 사용할 매물별 최고 입찰가를 조회합니다. */
-  getHighestBids(listingIds: number[]): Promise<Record<number, number>>;
-  /** 판매자용 진행 중 매물 관리에서 사용할 매물별 입찰 존재 여부를 일괄 조회합니다. */
-  getListingBidPresence(listingIds: number[]): Promise<Record<number, boolean>>;
-  /** 판매 중인 카드의 이중 지출 방지용 에스크로 판별 (PENDING인 카드 ID 목록) */
-  findPendingCardIdsByUser(userId: string): Promise<number[]>;
-  /** 판매자의 PENDING 카드 예약량을 금액/구매자 정보 없이 일괄 조회합니다. */
-  getPendingCardReservationsByUser(userId: string): Promise<Array<{
-    user_card_id: number;
-    channel_id: string;
-    star: number;
-    is_locked: boolean;
-    is_plain: boolean;
-  }>>;
-  /** 마켓 목록 조회 (유사도 검색 필터 및 페이지네이션, 정렬 지원) */
-  listActive(options: {
-    page: number;
-    limit: number;
-    search?: string;
-    sort: 'latest' | 'oldest' | 'price_desc' | 'price_asc' | 'ending_soon' | 'bid_desc';
-    type?: 'all' | 'fixed' | 'auction' | 'bidding';
-    bidderId?: string;
-  }): Promise<{ listings: MarketListing[]; total: number }>;
-  /** 내 판매 목록 관리 */
-  listByUser(userId: string): Promise<MarketListing[]>;
-  hideForSeller(id: number, sellerId: string): Promise<boolean>;
-  updateStatus(id: number, status: MarketListing['status'], extra?: { buyer_id?: string; fee?: number; settled_amount?: number }): Promise<void>;
-  /**
-   * 원자적 구매 처리 (트랜잭션)
-   * 성공 시 { ok: true, settled_amount, seller_id, price }, 실패 시 { ok: false, reason } 반환
-   */
-  buyAtomic(listingId: number, buyerId: string): Promise<{ ok: boolean; reason: string; settled_amount?: number; seller_id?: string; price?: number }>;
-  /** 내가 판매 완료했거나 구매 완료한 거래 로그 조회 */
-  listHistory(userId: string): Promise<MarketListing[]>;
-  /** 전체 유저의 완료된(SOLD) 오픈마켓 거래 이력 (공개 거래 장부). */
-  listAllHistory(limit: number): Promise<MarketListing[]>;
-  /** 특정 스트리머 카드가 오픈마켓에서 최근 판매 완료된 체결가 조회 */
-  getRecentPrice(channelId: string): Promise<number | null>;
-  placeBid(listingId: number, bidderId: string, amount: number): Promise<{ ok: boolean; reason: string; auction_ends_at?: string | null }>;
-  finishExpiredAuctions(nowIso: string): Promise<MarketListing[]>;
-  cancelStaleListings(cutoffIso: string, limit?: number): Promise<MarketListing[]>;
-  upsertWatch(watch: { user_id: string; channel_id: string; star: number | null; max_price: number | null }): Promise<MarketWatch>;
-  deleteWatch(userId: string, id: number): Promise<boolean>;
-  listWatches(userId: string): Promise<MarketWatch[]>;
-  findMatchingWatches(listing: MarketListing): Promise<MarketWatch[]>;
-}
-
 // 10. 미니게임 티켓 및 세션 데이터 인터페이스
-export type MinigameType = 'quiz' | 'puzzle' | 'match' | 'value_duel' | 'crop_detective' | 'fan_meeting' | 'streamer_catch' | 'sequence_relay';
+export type MinigameType = 'quiz' | 'puzzle' | 'match' | 'crop_detective' | 'fan_meeting' | 'streamer_catch' | 'sequence_relay';
 
 export interface UserMinigameTicket {
   user_id: string;
@@ -756,7 +511,7 @@ export interface IMinigameRepository {
     /** 다음 라운드의 서버 마감 시각. 마지막 라운드는 null을 명시합니다. */
     nextRoundDeadlineAt: string | null
   ): Promise<MinigameRoundOutcomeResult>;
-  /** Atomically arms the current paid crop/value-duel round without extending an existing deadline. */
+  /** Atomically arms the current paid crop round without extending an existing deadline. */
   armRoundDeadline(
     sessionId: string,
     userId: string,

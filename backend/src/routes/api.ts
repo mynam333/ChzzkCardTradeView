@@ -12,7 +12,7 @@ import {
 import { adminMiddleware } from '../middlewares/admin';
 import { banCheckMiddleware } from '../middlewares/banCheck';
 import { accountInteractionRestrictionMiddleware } from '../middlewares/accountInteractionRestriction';
-import { uploadCustomImage, deleteOwnCustomImage } from '../controllers/streamerController';
+import { uploadCustomImage, deleteOwnCustomImage, deleteOwnStreamerCard } from '../controllers/streamerController';
 import { reportStreamerCard } from '../controllers/reportController';
 import { getResetInfo, resetData, listOrphanImages, deleteOrphanImages } from '../controllers/adminMaintenanceController';
 import { getChzzkAuthUrl, handleChzzkCallback, logout } from '../controllers/chzzkAuthController';
@@ -38,8 +38,6 @@ import {
   setMinigameTicketChargeInterval,
   getMinigameRewards,
   setMinigameRewards,
-  getMarketListingLimit,
-  setMarketListingLimit,
   getMaintenanceStatus,
   setMaintenanceStatus,
   resetUserStatusMessage,
@@ -86,8 +84,6 @@ import { claimMyWeeklyMission, getMyWeeklyMissions } from '../controllers/weekly
 import {
   getUserMe,
   deleteMyAccount,
-  getUserRankings,
-  getStreamerRankings,
   getStreamerLiveStatuses,
   getUserCards,
   getUserCardGroups,
@@ -102,29 +98,6 @@ import {
   registerStreamer,
   sellCards
 } from '../controllers/playController';
-import {
-  createTrade,
-  getActiveTrades,
-  confirmTrade,
-  finalizeTrade,
-  rejectTrade,
-  getTradeHistory,
-  getAdminTradeHistory
-} from '../controllers/tradeController';
-import {
-  listActiveListings,
-  listMyListings,
-  listMyPendingCards,
-  createListing,
-  cancelListing,
-  hideMyListing,
-  purchaseListing,
-  placeBid,
-  listMarketWatches,
-  upsertMarketWatch,
-  deleteMarketWatch,
-  listMarketHistory
-} from '../controllers/marketController';
 import {
   getStreamerDetail,
   setRepresentativeCard,
@@ -208,7 +181,6 @@ import {
   getActiveMinigameSession,
   abandonMinigameSession,
   startMinigame,
-  startMinigameRound,
   checkMinigameRoundAnswer,
   playMinigameAction,
   markMinigameRequestTime,
@@ -248,7 +220,6 @@ const routeRateLimitMax = (name: string, fallback: number) => readIntegerEnv(nam
 
 const drawLimiter = rateLimit({ windowMs: routeRateLimitWindowMs('DRAW_RATE_LIMIT_WINDOW_MS'), max: routeRateLimitMax('DRAW_RATE_LIMIT_MAX', 180), key: 'draw' });
 const searchLimiter = rateLimit({ windowMs: routeRateLimitWindowMs('SEARCH_RATE_LIMIT_WINDOW_MS'), max: routeRateLimitMax('SEARCH_RATE_LIMIT_MAX', 180), key: 'search' });
-const tradeLimiter = rateLimit({ windowMs: routeRateLimitWindowMs('TRADE_RATE_LIMIT_WINDOW_MS'), max: routeRateLimitMax('TRADE_RATE_LIMIT_MAX', 180), key: 'trade' });
 const couponLimiter = rateLimit({ windowMs: routeRateLimitWindowMs('COUPON_RATE_LIMIT_WINDOW_MS'), max: routeRateLimitMax('COUPON_RATE_LIMIT_MAX', 60), key: 'coupon' });
 const authLimiter = rateLimit({ windowMs: routeRateLimitWindowMs('AUTH_RATE_LIMIT_WINDOW_MS'), max: routeRateLimitMax('AUTH_RATE_LIMIT_MAX', 60), key: 'auth' });
 const registerLimiter = rateLimit({ windowMs: routeRateLimitWindowMs('REGISTER_RATE_LIMIT_WINDOW_MS'), max: routeRateLimitMax('REGISTER_RATE_LIMIT_MAX', 60), key: 'register' });
@@ -335,7 +306,7 @@ export const uploadChatImage = (req: any, res: any, next: any) => {
 router.get('/health', (req, res) => {
   res.status(200).json({
     status: 'ok',
-    message: '치카포 백엔드 API가 정상 작동 중입니다.',
+    message: '치카포 Lite 백엔드 API가 정상 작동 중입니다.',
     timestamp: new Date().toISOString(),
     log_file: getLogFilePath(),
     runtime: getRuntimeStats()
@@ -395,7 +366,6 @@ router.post('/achievements/:id/claim', authMiddleware, banCheckMiddleware, accou
 router.put('/users/me/status-message', authMiddleware, banCheckMiddleware, updateMyStatusMessage);
 router.delete('/users/me', authMiddleware, deleteMyAccount);
 router.put('/users/me/title', authMiddleware, banCheckMiddleware, equipMyTitle);
-router.get('/users/ranking', streamerReadLimiter, getUserRankings);
 router.get('/public/stats', getPublicLandingStats);
 router.get('/users/search', authMiddleware, banCheckMiddleware, searchLimiter, searchUsers);
 router.get('/users/me/cards/groups', authMiddleware, banCheckMiddleware, getUserCardGroups);
@@ -487,26 +457,8 @@ router.post('/friends/rooms/:room_id/viewing', authMiddleware, banCheckMiddlewar
 router.delete('/friends/rooms/:room_id/viewing', authMiddleware, banCheckMiddleware, clearRoomViewing);
 
 // 1:1 교환(Trade) API (2단계 Double-Lock: confirm → finalize)
-router.post('/trades', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, tradeLimiter, createTrade);
-router.get('/trades/active', authMiddleware, banCheckMiddleware, getActiveTrades);
-router.get('/trades/history', authMiddleware, banCheckMiddleware, getTradeHistory);
-router.post('/trades/:trade_id/confirm', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, confirmTrade);
-router.post('/trades/:trade_id/finalize', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, finalizeTrade);
-router.post('/trades/:trade_id/reject', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, rejectTrade);
 
 // 오픈마켓 API
-router.get('/market/listings', authMiddleware, listActiveListings);
-router.get('/market/my', authMiddleware, listMyListings);
-router.get('/market/my/pending-cards', authMiddleware, listMyPendingCards);
-router.delete('/market/my/:id', authMiddleware, banCheckMiddleware, hideMyListing);
-router.get('/market/history', authMiddleware, listMarketHistory);
-router.get('/market/watches', authMiddleware, banCheckMiddleware, listMarketWatches);
-router.post('/market/watches', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, upsertMarketWatch);
-router.delete('/market/watches/:id', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, deleteMarketWatch);
-router.post('/market/list', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, createListing);
-router.post('/market/cancel/:id', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, cancelListing);
-router.post('/market/buy/:id', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, purchaseListing);
-router.post('/market/bid/:id', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, placeBid);
 
 // ==========================================
 // 미니게임 API (티켓 충전식 포인트 획득 기능)
@@ -515,7 +467,6 @@ router.get('/minigames/status', authMiddleware, banCheckMiddleware, minigameLimi
 router.get('/minigames/active', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, minigameLimiter, getActiveMinigameSession);
 router.post('/minigames/abandon', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, minigameLimiter, abandonMinigameSession);
 router.post('/minigames/start', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, minigameLimiter, startMinigame);
-router.post('/minigames/round-start', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, minigameLimiter, startMinigameRound);
 router.post('/minigames/round-answer', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, minigameLimiter, checkMinigameRoundAnswer);
 router.post('/minigames/submit', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, minigameLimiter, submitMinigameResult);
 router.post('/minigames/action', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, minigameActionLimiter, playMinigameAction);
@@ -530,20 +481,6 @@ let streamersCacheInFlight: Promise<any[]> | null = null;
 const streamersCacheTtlEnv = Number(process.env.STREAMERS_CACHE_TTL_MS);
 const STREAMERS_CACHE_TTL = Number.isFinite(streamersCacheTtlEnv) && streamersCacheTtlEnv > 0 ? streamersCacheTtlEnv : 60_000;
 const STREAMERS_CACHE_MAX_AGE_SECONDS = Math.max(15, Math.floor(STREAMERS_CACHE_TTL / 1000));
-const STREAMERS_INCLUDE_VALUE_1H_HISTORY = process.env.STREAMERS_INCLUDE_VALUE_1H_HISTORY === 'true';
-
-const loadStreamerValueMap = async (
-  label: string,
-  loader: () => Promise<Record<string, number>>
-): Promise<Record<string, number>> => {
-  try {
-    return await loader();
-  } catch (err: any) {
-    console.error(`[Streamers] ${label} 시세 이력 조회 실패, 현재 시세 기준으로 폴백합니다:`, err?.message || err);
-    return {};
-  }
-};
-
 // 칭호는 거의 변하지 않으므로 별도 캐시로 Supabase 조회 빈도를 크게 낮추고,
 // 일시적 조회 실패(fetch failed) 시에는 마지막 성공 결과(stale)로 응답해 사용자 영향을 없앱니다.
 let titlesCache: { data: Record<string, any[]>; expiresAt: number } | null = null;
@@ -584,15 +521,7 @@ router.get('/streamers', streamerReadLimiter, async (req, res) => {
       if (!streamersCacheInFlight) {
         streamersCacheInFlight = (async () => {
           const streamers = await streamerRepository.findAll();
-          // 1시간 전 시세는 등락률 계산에만 필요합니다. 24h 표시값은 streamers.prev_value를 사용해 전체 이력 조회를 피합니다.
-          const [value1hMap, titlesByUser] = await Promise.all([
-            STREAMERS_INCLUDE_VALUE_1H_HISTORY
-              ? loadStreamerValueMap('1시간 전', () => streamerRepository.getValue1hAgoMap())
-              : Promise.resolve({} as Record<string, number>),
-            loadStreamerTitles(streamers.map((streamer) => streamer.channel_id))
-          ]);
-
-          // 민감 정보(registered_by 및 시세 관련 미사용 원천 데이터 등)를 제외한 필드만 화이트리스트 노출
+          const titlesByUser = await loadStreamerTitles(streamers.map((streamer) => streamer.channel_id));
           const enriched = streamers.map((s) => ({
             channel_id: s.channel_id,
             name: s.name,
@@ -601,12 +530,9 @@ router.get('/streamers', streamerReadLimiter, async (req, res) => {
             custom_images: s.custom_images, // 1~5성 커스텀 이미지 배열 화이트리스트 추가
             is_image_banned: s.is_image_banned,
             follower_count: s.follower_count,
-            base_value: s.base_value,
             is_active: s.is_active,
             serial_number: s.serial_number,
             titles: (titlesByUser[s.channel_id] || []).filter((title) => title.is_equipped),
-            prev_value: s.prev_value,
-            value_1h_ago: value1hMap[s.channel_id] ?? s.prev_value ?? s.base_value
           }));
 
           streamersCache = { data: enriched, expiresAt: Date.now() + STREAMERS_CACHE_TTL };
@@ -643,9 +569,9 @@ router.get('/streamers', streamerReadLimiter, async (req, res) => {
 
 // 스트리머 포토카드 커스텀 이미지 지연 업로드 처리
 router.get('/streamers/live-status', streamerReadLimiter, getStreamerLiveStatuses);
-router.get('/streamers/ranking', streamerReadLimiter, getStreamerRankings);
 router.post('/streamers/me/image', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, uploadSingleImage, uploadCustomImage);
 // 스트리머 본인 별(0~5성) 커스텀 카드 이미지 삭제
+router.delete('/streamers/me/card', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, deleteOwnStreamerCard);
 router.post('/streamers/me/image/reset', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, deleteOwnCustomImage);
 
 // 특정 스트리머 상세 + 시세 변화 그래프 데이터 (공개) — /streamers/search, /streamers/register 보다 뒤에 위치
@@ -690,7 +616,7 @@ router.post('/admin/streamers/:channel_id/image/unban', authMiddleware, adminMid
 router.get('/admin/streamers/missing-profile-images', authMiddleware, adminMiddleware, listMissingProfileImageStreamers);
 router.post('/admin/streamers/missing-profile-images/delete', authMiddleware, adminMiddleware, deleteMissingProfileImageStreamers);
 
-// 특정 스트리머 카드 전량 삭제(폐기) + 보유자에게 시세 보상 지급
+// 특정 스트리머 카드 전량 삭제(폐기) + 보유자에게 티켓 조각 보상 지급
 router.post('/admin/streamers/:channel_id/delete', authMiddleware, adminMiddleware, deleteStreamerCards);
 
 // DB 부분 초기화 + 미사용 업로드 이미지 정리 (유지보수)
@@ -737,7 +663,6 @@ router.get('/admin/users/:user_id/audit/points', authMiddleware, adminMiddleware
 router.post('/admin/users/:user_id/status-message/reset', authMiddleware, adminMiddleware, resetUserStatusMessage);
 
 // 관리자 1:1 교환 이력 조회 (참여 유저 검색 + 상태 필터 + 페이지네이션)
-router.get('/admin/trades', authMiddleware, adminMiddleware, getAdminTradeHistory);
 
 router.get('/admin/titles', authMiddleware, adminMiddleware, listTitles);
 router.post('/admin/titles', authMiddleware, adminMiddleware, createTitle);
@@ -777,7 +702,7 @@ router.get('/admin/push/sent', authMiddleware, adminMiddleware, getSentNotificat
 router.put('/admin/push/:id', authMiddleware, adminMiddleware, updateScheduledNotification);
 router.delete('/admin/push/:id', authMiddleware, adminMiddleware, deleteScheduledNotification);
 
-// 시스템 설정 (무료 뽑기 간격, 뽑기 비용, 미니게임 동전 충전 간격, 마켓 등록 한도)
+// 시스템 설정 (무료 뽑기 간격, 뽑기 비용, 미니게임 동전 충전 간격)
 router.get('/admin/config/free-draw', authMiddleware, adminMiddleware, getFreeDrawInterval);
 router.post('/admin/config/free-draw', authMiddleware, adminMiddleware, setFreeDrawInterval);
 router.get('/admin/config/draw-cost', authMiddleware, adminMiddleware, getDrawCost);
@@ -786,8 +711,6 @@ router.get('/admin/config/minigame-ticket-charge', authMiddleware, adminMiddlewa
 router.post('/admin/config/minigame-ticket-charge', authMiddleware, adminMiddleware, setMinigameTicketChargeInterval);
 router.get('/admin/config/minigame-rewards', authMiddleware, adminMiddleware, getMinigameRewards);
 router.post('/admin/config/minigame-rewards', authMiddleware, adminMiddleware, setMinigameRewards);
-router.get('/admin/config/market-listing-limit', authMiddleware, adminMiddleware, getMarketListingLimit);
-router.post('/admin/config/market-listing-limit', authMiddleware, adminMiddleware, setMarketListingLimit);
 
 // 점검 시스템 API
 router.get('/maintenance/status', getMaintenanceStatus);

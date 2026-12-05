@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  db: { run: vi.fn(), get: vi.fn(), all: vi.fn() },
+  db: { run: vi.fn(), get: vi.fn(), all: vi.fn(), transaction: vi.fn() },
   dialect: 'postgres' as string
 }));
 vi.mock('../services/db', () => ({
@@ -17,30 +17,31 @@ beforeEach(() => {
   mocks.db.run.mockReset().mockResolvedValue({ changes: 1 });
   mocks.db.get.mockReset().mockResolvedValue({ point: 1000 });
   mocks.db.all.mockReset().mockResolvedValue([]);
+  mocks.db.transaction.mockReset().mockImplementation(task => task(mocks.db));
 });
 
 describe('achievement database load', () => {
-  it('writes PostgreSQL event metadata as an object and counts mixed historical seller records once', async () => {
+  it('writes PostgreSQL event metadata as an object and counts mixed historical fusion records once', async () => {
     const { ensureAchievementTables, recordAchievementEvent } = await import('../services/achievementService');
     const { getWeeklyMissions } = await import('../services/weeklyMissionService');
     await ensureAchievementTables();
-    const event = { seller_id: 'seller-a', listing_type: 'fixed' };
-    await recordAchievementEvent({ eventKey: 'purchase', userId: 'owner', eventType: 'market.purchase', metadata: event, evaluate: false });
+    const event = { channel_id: 'seller-a', card_id: 'fixed' };
+    await recordAchievementEvent({ eventKey: 'purchase', userId: 'owner', eventType: 'card.fused', metadata: event, evaluate: false });
     const write = mocks.db.run.mock.calls.find(([sql]) => /INSERT IGNORE INTO achievement_events/.test(sql));
     expect(write?.[0]).toContain('?::text::jsonb');
     expect(JSON.parse(write?.[7])).toEqual(event);
 
-    const condition = { kind: 'distinct_metadata', event_type: 'market.purchase', metadata_key: 'seller_id', target: 3, label: '판매자' };
+    const condition = { kind: 'distinct_metadata', event_type: 'card.fused', metadata_key: 'channel_id', target: 3, label: '스트리머' };
     const assignments = Array.from({ length: 5 }, (_, id) => ({ id, conditions_json: [condition] }));
     const sellers = [
       { value: 'seller-a' },
-      { legacy_metadata: JSON.stringify({ seller_id: 'seller-a', listing_type: 'auction' }) },
-      { legacy_metadata: JSON.stringify({ seller_id: 'seller-b' }) },
+      { legacy_metadata: JSON.stringify({ channel_id: 'seller-a', card_id: 'auction' }) },
+      { legacy_metadata: JSON.stringify({ channel_id: 'seller-b' }) },
       { legacy_metadata: '{invalid' }, { legacy_metadata: 'null' }, { legacy_metadata: '{}' }
     ];
     mocks.db.all.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM weekly_mission_assignments')) return assignments;
-      if (sql.includes('AS legacy_metadata')) return sellers.map(row => ({ ...row, event_type: 'market.purchase', metadata_key: 'seller_id' }));
+      if (sql.includes('AS legacy_metadata')) return sellers.map(row => ({ ...row, event_type: 'card.fused', metadata_key: 'channel_id' }));
       return [];
     });
     const progress = async () => (await getWeeklyMissions('owner')).missions[0];
@@ -97,7 +98,8 @@ describe('achievement database load', () => {
     expect(snapshots).toHaveLength(1);
     const [sql, ...params] = snapshots[0];
     expect(sql).toContain('ON CONFLICT (user_id, stat_key)');
-    expect(params.length / 3).toBeGreaterThan(40);
+    expect(params.length / 3).toBeGreaterThan(30);
+    expect(mocks.db.get.mock.calls.some(([sql]) => /market_listings|market_bids|market_watches|base_value/.test(sql))).toBe(false);
     expect(params).toContain('inventory.locked_count');
     expect(params).toContain('user.point_balance');
     // One independent balance write preserves fallback behavior if an optional table is unavailable.

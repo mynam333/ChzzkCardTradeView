@@ -604,8 +604,6 @@ export const equipCosmetic = async (userId: string, cardId: number, itemId: numb
       const card = await tx.get(`SELECT ${col} AS current, COALESCE(is_locked, 0) AS is_locked FROM user_cards WHERE id = ? AND user_id = ? FOR UPDATE`, cardId, userId) as any;
       if (!card) return { ok: false, reason: 'CARD_NOT_FOUND' };
       if (Number(card.is_locked || 0) !== 0) return { ok: false, reason: 'CARD_LOCKED' };
-      const pendingListing = await tx.get("SELECT id FROM market_listings WHERE user_card_id = ? AND status = 'PENDING'", cardId) as any;
-      if (pendingListing) return { ok: false, reason: 'CARD_IN_MARKET' };
       if (card.current === itemId) return { ok: true, reason: 'OK' };
       const owned = await tx.get('SELECT COALESCE(quantity, 0) AS q FROM user_cosmetics WHERE user_id = ? AND item_id = ? FOR UPDATE', userId, itemId) as any;
       if ((owned?.q || 0) < 1) return { ok: false, reason: 'NOT_OWNED' };
@@ -654,8 +652,6 @@ export const equipCosmetic = async (userId: string, cardId: number, itemId: numb
       .get(cardId, userId) as any;
     if (!card) return { ok: false, reason: 'CARD_NOT_FOUND' };
     if (Number(card.is_locked || 0) !== 0) return { ok: false, reason: 'CARD_LOCKED' };
-    const pendingListing = db.prepare("SELECT id FROM market_listings WHERE user_card_id = ? AND status = 'PENDING'").get(cardId) as any;
-    if (pendingListing) return { ok: false, reason: 'CARD_IN_MARKET' };
     if (card.current === itemId) return { ok: true, reason: 'OK' };
 
     const owned = db.prepare('SELECT COALESCE(quantity, 0) AS q FROM user_cosmetics WHERE user_id = ? AND item_id = ?')
@@ -733,8 +729,6 @@ export const unequipCosmetic = async (userId: string, cardId: number, type: 'bor
       const card = await tx.get(`SELECT ${col} AS current, COALESCE(is_locked, 0) AS is_locked FROM user_cards WHERE id = ? AND user_id = ? FOR UPDATE`, cardId, userId) as any;
       if (!card) return { ok: false, reason: 'CARD_NOT_FOUND' };
       if (Number(card.is_locked || 0) !== 0) return { ok: false, reason: 'CARD_LOCKED' };
-      const pendingListing = await tx.get("SELECT id FROM market_listings WHERE user_card_id = ? AND status = 'PENDING'", cardId) as any;
-      if (pendingListing) return { ok: false, reason: 'CARD_IN_MARKET' };
       if (!card.current) return { ok: true, reason: 'OK' };
       await tx.run(`
         INSERT INTO user_cosmetics (user_id, item_id, quantity) VALUES (?, ?, 1)
@@ -765,8 +759,6 @@ export const unequipCosmetic = async (userId: string, cardId: number, type: 'bor
       .get(cardId, userId) as any;
     if (!card) return { ok: false, reason: 'CARD_NOT_FOUND' };
     if (Number(card.is_locked || 0) !== 0) return { ok: false, reason: 'CARD_LOCKED' };
-    const pendingListing = db.prepare("SELECT id FROM market_listings WHERE user_card_id = ? AND status = 'PENDING'").get(cardId) as any;
-    if (pendingListing) return { ok: false, reason: 'CARD_IN_MARKET' };
     if (!card.current) return { ok: true, reason: 'OK' };
 
     db.prepare(`
