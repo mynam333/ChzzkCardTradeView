@@ -337,7 +337,7 @@ function EntryForm({ contest, mine, pending, uploading, setUploading, setDirty, 
         <label><input type="checkbox" required checked={rights} onChange={e => setRights(e.target.checked)} />
           제출하는 이미지의 저작권을 비롯한 모든 권리를 온전히 보유하고 있습니다.</label>
         <label><input type="checkbox" required checked={usage} onChange={e => setUsage(e.target.checked)} />
-          당선 시 제출한 이미지가 치카포의 스티커로 이용되는 것에 동의합니다.</label>
+          수상 시 제출한 이미지가 치카포의 스티커로 이용되는 것에 동의합니다.</label>
       </fieldset>
       {message && <p role="alert" className="text-xs text-rose-500">{message}</p>}
       <div className="flex justify-end gap-2">

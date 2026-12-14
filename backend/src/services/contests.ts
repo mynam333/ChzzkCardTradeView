@@ -137,7 +137,7 @@ export async function canReadContestImage(id: string, owner: string, file: strin
 }
 
 export async function submitEntry(id: string, user: string, input: Input) {
-  check(input.owns_rights === true && input.agrees_to_use === true, '이미지 권리 보유와 당선 시 스티커 이용 동의가 모두 필요합니다.');
+  check(input.owns_rights === true && input.agrees_to_use === true, '이미지 권리 보유와 수상 시 스티커 이용 동의가 모두 필요합니다.');
   const name = text(input.name, '스티커 팩 이름', 40);
   const description = text(input.description, '작품 설명', 500, true);
   const limit = await contestUploadLimit(id);
