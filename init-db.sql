@@ -708,6 +708,7 @@ CREATE TABLE IF NOT EXISTS sticker_contests (
     vote_limit INTEGER,
     winners_json TEXT,
     published_at BIGINT,
+    closed_at BIGINT,
     created_ms BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sticker_contest_entries (

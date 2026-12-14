@@ -34,7 +34,7 @@ const LOGO_EASTER_EGG_WINDOW_MS = 3600;
 const LOGO_EASTER_EGG_MAX_GAP_MS = 520;
 
 export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { activeTab, setActiveTab, theme, toggleTheme, user, authLoading, toast } = useApp();
+  const { activeTab, setActiveTab, theme, toggleTheme, user, authLoading, toast, showContestMenu } = useApp();
   const router = useRouter();
   const logoEasterEggClicks = React.useRef<number[]>([]);
   const logoEasterEggPulseTimer = React.useRef<number | null>(null);
@@ -68,7 +68,7 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
     { id: 'inventory', label: '보관함', icon: Layers },
     { id: 'arcade', label: '미니게임', icon: Gamepad2 },
     { id: 'achievements', label: '업적&미션', icon: Award },
-    { id: 'contests', label: '스티커 공모전', icon: Sticker },
+    ...(showContestMenu ? [{ id: 'contests' as const, label: '스티커 공모전', icon: Sticker }] : []),
     { id: 'friends', label: '친구', icon: MessageCircle },
     { id: 'my-info', label: '내 정보', icon: User },
     ...(user?.role === 'ADMIN'

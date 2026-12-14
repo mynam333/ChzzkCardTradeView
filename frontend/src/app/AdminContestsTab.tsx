@@ -329,6 +329,10 @@ function Winners({ detail, save, open }: { detail: AdminContestDetail; save: Sav
   const approved = entries.filter(e => e.status === 'approved');
   const [draft, setDraft] = useState<ContestWinner[]>([]);
   const winners = published ? detail.winners : draft;
+  async function closeContest() {
+    if (!window.confirm('「' + contest.title + '」 공모전을 닫으시겠습니까? 수상작은 알림과 직접 링크에서 계속 확인할 수 있습니다.')) return;
+    await save('/' + contest.id + '/close', {}, '공모전을 닫았습니다.');
+  }
   async function publish() {
     const preview = contest.awards.map((a, i) => {
       const names = draft.filter(w => w.award_index === i).map(w => approved.find(e => e.id === w.entry_id)?.name);
@@ -373,6 +377,10 @@ function Winners({ detail, save, open }: { detail: AdminContestDetail; save: Sav
       {!published && <div className="flex justify-end">
         <button type="button" className={primary} disabled={!draft.length} onClick={publish}>수상작 공개</button>
       </div>}
+      {published && !contest.closed_at && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+        <p className={note}>진행 중인 공모전을 모두 닫으면 사이드 메뉴에서 스티커 공모전이 사라집니다.</p>
+        <button type="button" className={secondary} onClick={closeContest}><LockKeyhole size={14} />공모전 닫기</button>
+      </div>}
     </section>
   );
 }
@@ -383,7 +391,7 @@ function Overview({ detail, edit }: { detail: AdminContestDetail; edit: () => vo
     <div className={card}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className={heading + ' min-w-0 break-all'}>
-          <span className="shrink-0 rounded-full bg-secondary px-3 py-1 text-xs text-primary">{phases[contest.phase]}</span>
+          <span className="shrink-0 rounded-full bg-secondary px-3 py-1 text-xs text-primary">{contest.closed_at ? '종료' : phases[contest.phase]}</span>
           {contest.title}
         </h3>
         {(contest.phase === 'upcoming' || contest.phase === 'submission') &&
@@ -399,6 +407,10 @@ function Overview({ detail, edit }: { detail: AdminContestDetail; edit: () => vo
         {contest.published_at && <>
           <dt className="font-bold text-muted-foreground">발표 (KST)</dt>
           <dd>{dateText.format(contest.published_at)}</dd>
+        </>}
+        {contest.closed_at && <>
+          <dt className="font-bold text-muted-foreground">종료 (KST)</dt>
+          <dd>{dateText.format(contest.closed_at)}</dd>
         </>}
       </dl>
       <details className="space-y-2 text-xs">
@@ -465,6 +477,9 @@ export function AdminContestsTab() {
     setError('');
     try {
       const result = await contestRequest<{ id?: string }>(base + path, { method, body: JSON.stringify(body) });
+      if (!path || method === 'PUT' || path.endsWith('/close')) {
+        window.dispatchEvent(new Event('chikapo:contests-updated'));
+      }
       toast(success, 'success');
       setMode('view');
       setEntryId('');
@@ -490,7 +505,7 @@ export function AdminContestsTab() {
         {mode === 'view' && <>
           {items.length > 0 && <select aria-label="공모전 선택" className={field + ' order-last sm:order-none sm:max-w-64'}
             value={detail?.contest.id} onChange={e => refresh(e.target.value)}>
-            {items.map(c => <option key={c.id} value={c.id}>[{phases[c.phase]}] {c.title}</option>)}
+            {items.map(c => <option key={c.id} value={c.id}>[{c.closed_at ? '종료' : phases[c.phase]}] {c.title}</option>)}
           </select>}
           <button className={secondary} type="button" aria-label="공모전 새로고침" onClick={() => refresh(detail?.contest.id)}>
             <RefreshCw size={15} className={busy ? 'animate-spin' : ''} />

@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { saveContestImage } from '../services/contestImages';
 import {
-  adminContestDetail, interact, listContests, publicContestDetail, publishWinners,
+  adminContestDetail, closeContest, contestMenuStatus, interact, listContests, publicContestDetail, publishWinners,
   reviewEntry, saveContest, scheduleVoting, submitEntry, withdrawEntry
 } from '../services/contests';
 import { __setSqliteDbForTest } from '../services/db';
@@ -90,6 +90,41 @@ describe('스티커 공모전', () => {
       id: number; user_id: string; message: string; link: string; is_read: number;
     }[];
   }
+
+  it('shows the menu from opening through publication until every overlapping contest is explicitly closed', async () => {
+    const other = await saveContest({ ...settings, title: '두 번째 공모전', submit_start: voteEnd + 1, submit_end: voteEnd + day });
+    expect(await contestMenuStatus()).toEqual({ active: false, startsInMs: 1 });
+    now = opens;
+    expect((await contestMenuStatus()).active).toBe(true);
+    const ids = await openReview();
+    expect((await contestMenuStatus()).active).toBe(true);
+    for (const entry_id of ids) await reviewEntry(id, { entry_id, status: 'approved' });
+    await scheduleVoting(id, schedule);
+    expect((await contestMenuStatus()).active).toBe(true);
+    now = voteStart;
+    expect((await contestMenuStatus()).active).toBe(true);
+    now = voteEnd;
+    expect((await contestMenuStatus()).active).toBe(true);
+    await expect(closeContest(id)).rejects.toMatchObject({ status: 409 });
+    await publishWinners(id, { winners: [{ award_index: 0, entry_id: ids[0] }] });
+    expect((await contestMenuStatus()).active).toBe(true);
+    now++;
+    await closeContest(id);
+    expect((await contestMenuStatus()).active).toBe(true);
+
+    id = other.id;
+    await submitEntry(id, 'alice', await draft('alice'));
+    now = voteEnd + day;
+    const [entry] = (await adminContestDetail(id)).entries;
+    await reviewEntry(id, { entry_id: entry.id, status: 'approved' });
+    await scheduleVoting(id, { vote_start: now, vote_end: now + day, vote_limit: 1 });
+    now += day;
+    expect((await contestMenuStatus()).active).toBe(true);
+    await publishWinners(id, { winners: [{ award_index: 0, entry_id: entry.id }] });
+    expect((await contestMenuStatus()).active).toBe(true);
+    await closeContest(id);
+    expect(await contestMenuStatus()).toEqual({ active: false, startsInMs: null });
+  });
 
   it('keeps the review reason private and refreshes the same notification only for a changed decision', async () => {
     const [entry_id] = await openReview();

@@ -17,13 +17,16 @@ export type Contest = ContestSettings & {
   vote_end: number | null;
   vote_limit: number | null;
   published_at: number | null;
+  closed_at: number | null;
 };
 
 export const contestNotificationEvent = 'chikapo:contest-notification';
 
-export function selectContest(items: readonly Pick<Contest, 'id' | 'phase'>[], requested: string | null) {
+export function selectContest(items: readonly Pick<Contest, 'id' | 'phase' | 'closed_at'>[], requested: string | null) {
   if (requested !== null) return items.find(c => c.id === requested)?.id;
-  return (items.find(c => c.phase === 'voting' || c.phase === 'submission') ?? items[0])?.id;
+  return (items.find(c => c.phase === 'voting' || c.phase === 'submission')
+    ?? items.find(c => c.phase !== 'upcoming' && c.closed_at == null)
+    ?? items[0])?.id;
 }
 
 export type ContestEntry = {

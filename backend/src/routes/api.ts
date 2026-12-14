@@ -10,7 +10,7 @@ import {
   type MinigameImageAuthenticatedRequest
 } from '../middlewares/minigameImageAuth';
 import { adminMiddleware } from '../middlewares/admin';
-import { contestAdminRouter, contestRouter } from './contests';
+import { contestAdminRouter, contestRouter, getContestMenu } from './contests';
 import { banCheckMiddleware } from '../middlewares/banCheck';
 import { accountInteractionRestrictionMiddleware } from '../middlewares/accountInteractionRestriction';
 import { uploadCustomImage, deleteOwnCustomImage, deleteOwnStreamerCard } from '../controllers/streamerController';
@@ -361,6 +361,7 @@ router.get('/image-proxy', async (req, res, next) => {
 });
 router.get('/users/me', authMiddleware, banCheckMiddleware, getUserMe);
 router.get('/users/me/asset-events', authMiddleware, banCheckMiddleware, getMyAssetEvents);
+router.get('/contests/menu', getContestMenu);
 router.use('/contests', authMiddleware, contestRouter);
 router.use('/admin/contests', authMiddleware, contestAdminRouter);
 router.get('/achievements', authMiddleware, banCheckMiddleware, getMyAchievements);

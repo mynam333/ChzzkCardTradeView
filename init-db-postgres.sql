@@ -66,8 +66,10 @@ CREATE TABLE IF NOT EXISTS sticker_contests (
     vote_limit INTEGER,
     winners_json TEXT,
     published_at BIGINT,
+    closed_at BIGINT,
     created_ms BIGINT NOT NULL
 );
+ALTER TABLE sticker_contests ADD COLUMN IF NOT EXISTS closed_at BIGINT;
 CREATE TABLE IF NOT EXISTS sticker_contest_entries (
     id VARCHAR(36) PRIMARY KEY,
     contest_id VARCHAR(36) NOT NULL,

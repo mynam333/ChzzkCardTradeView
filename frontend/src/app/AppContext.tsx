@@ -530,6 +530,7 @@ export const NotificationProvider: React.FC<NotificationProviderProps> = ({ user
 // 4. AppContext (Auth / Maintenance & Global Helper Interface)
 // -----------------------------------------------------------------------------
 interface AppContextType {
+  showContestMenu: boolean;
   theme: 'light' | 'dark';
   toggleTheme: () => void;
   activeTab: TabId;
@@ -555,7 +556,46 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
+// Keep the menu state across page changes. Scheduled openings use the server's
+// remaining time, and a visible-tab refresh covers missed realtime events.
+function useContestMenu() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    let generation = 0;
+    let timer: number | undefined;
+    const refresh = async () => {
+      const current = ++generation;
+      window.clearTimeout(timer);
+      if (document.visibilityState === 'hidden') return;
+      let delay = 60_000;
+      try {
+        const response = await apiFetchWithTimeout('/contests/menu', { cache: 'no-store' });
+        if (!response.ok) return;
+        const data = await response.json();
+        if (current !== generation) return;
+        setVisible(data.active === true);
+        if (data.startsInMs > 0) delay = Math.min(delay, data.startsInMs + 100);
+      } catch {
+        // A temporary network failure should not change a known state.
+      } finally {
+        if (current === generation) timer = window.setTimeout(refresh, delay);
+      }
+    };
+    void refresh();
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('chikapo:contests-updated', refresh);
+    return () => {
+      generation++;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('chikapo:contests-updated', refresh);
+    };
+  }, []);
+  return visible;
+}
+
 const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const showContestMenu = useContestMenu();
   const pathname = usePathname();
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
@@ -749,7 +789,7 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
       }
     };
 
-    const relayEvent = (name: 'live' | 'shop') => (event: MessageEvent<string>) => {
+    const relayEvent = (name: 'live' | 'shop' | 'contests') => (event: MessageEvent<string>) => {
       let detail: unknown = null;
       try {
         detail = JSON.parse(event.data);
@@ -761,15 +801,18 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
 
     const handleLive = relayEvent('live');
     const handleShop = relayEvent('shop');
+    const handleContests = relayEvent('contests');
 
     source.addEventListener('maintenance', handleMaintenance as EventListener);
     source.addEventListener('live', handleLive as EventListener);
     source.addEventListener('shop', handleShop as EventListener);
+    source.addEventListener('contests', handleContests as EventListener);
 
     return () => {
       source.removeEventListener('maintenance', handleMaintenance as EventListener);
       source.removeEventListener('live', handleLive as EventListener);
       source.removeEventListener('shop', handleShop as EventListener);
+      source.removeEventListener('contests', handleContests as EventListener);
       source.close();
     };
   }, [realtimeTopics]);
@@ -1043,6 +1086,7 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
     isMaintenanceBlocked;
 
   const appContextValue = React.useMemo<AppContextType>(() => ({
+    showContestMenu,
     theme,
     toggleTheme,
     activeTab,
@@ -1065,6 +1109,7 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
     maintenanceEndAt,
     checkMaintenanceStatus
   }), [
+    showContestMenu,
     activeTab,
     authLoading,
     blindImage,

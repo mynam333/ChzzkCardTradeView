@@ -426,6 +426,7 @@ async function ensureContestSchema(db: MysqlDb | PostgresDb, dialect: 'mysql' | 
       vote_limit INTEGER,
       winners_json TEXT,
       published_at BIGINT,
+      closed_at BIGINT,
       created_ms BIGINT NOT NULL
   )${suffix}`);
   await db.run(`CREATE TABLE IF NOT EXISTS sticker_contest_entries (
@@ -463,6 +464,7 @@ async function ensureContestSchema(db: MysqlDb | PostgresDb, dialect: 'mysql' | 
       FOREIGN KEY (contest_id) REFERENCES sticker_contests(id) ON DELETE CASCADE
   )${suffix}`);
   if (!mysql) {
+    await db.run('ALTER TABLE sticker_contests ADD COLUMN IF NOT EXISTS closed_at BIGINT');
     await db.run('CREATE INDEX IF NOT EXISTS idx_contest_participation ON sticker_contest_activity(contest_id, user_id, voted_at)');
     for (const table of ['sticker_contests', 'sticker_contest_entries', 'sticker_contest_activity']) {
       await db.run(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`);
@@ -472,6 +474,7 @@ async function ensureContestSchema(db: MysqlDb | PostgresDb, dialect: 'mysql' | 
 
 const ensureMysqlCompatibilityMigrations = async (db: MysqlDb) => {
   await ensureContestSchema(db, 'mysql');
+  await ensureMysqlColumn(db, 'sticker_contests', 'closed_at', 'closed_at BIGINT NULL AFTER published_at');
   await db.run(`CREATE TABLE IF NOT EXISTS card_stickers (
     user_id VARCHAR(191) NOT NULL,
     item_id BIGINT NOT NULL,
@@ -1644,6 +1647,7 @@ export const initDatabaseConnection = async (
       const sqlSchema = fs.readFileSync(sqlPath, 'utf8');
       ensureSqlitePreSchemaCompatibility(sqliteDb);
       sqliteDb.exec(sqlSchema);
+      ensureSqliteColumn(sqliteDb, 'sticker_contests', 'closed_at', 'closed_at BIGINT');
       console.log(`[DB] 로컬 SQLite3 데이터베이스 연결 및 초기 스키마 적재가 완료되었습니다. (LOCAL MODE: ${dbPath})`);
       
       // 테이블 컬럼 자동 마이그레이션 방어 장치

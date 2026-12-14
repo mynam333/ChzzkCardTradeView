@@ -724,6 +724,7 @@ CREATE TABLE IF NOT EXISTS sticker_contests (
     vote_limit INTEGER,
     winners_json TEXT,
     published_at BIGINT,
+    closed_at BIGINT,
     created_ms BIGINT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS sticker_contest_entries (

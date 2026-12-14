@@ -1,5 +1,5 @@
 export const getRealtimeTopicsForPathname = (pathname: string): string => {
-  const topics = new Set(['maintenance', 'live']);
+  const topics = new Set(['maintenance', 'live', 'contests']);
   if (pathname.startsWith('/shop')) {
     topics.add('shop');
   }

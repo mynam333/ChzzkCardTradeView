@@ -1,6 +1,6 @@
 import { Response } from 'express';
 
-export type RealtimeTopic = 'live' | 'maintenance' | 'shop';
+export type RealtimeTopic = 'live' | 'maintenance' | 'shop' | 'contests';
 
 type RealtimeClient = {
   id: number;
@@ -21,7 +21,7 @@ const recentEvents: StoredRealtimeEvent[] = [];
 const MAX_RECENT_EVENTS = 200;
 const MAX_REALTIME_CLIENTS = Math.max(100, Number(process.env.MAX_REALTIME_CLIENTS || 2000));
 
-const ALL_TOPICS: RealtimeTopic[] = ['live', 'maintenance', 'shop'];
+const ALL_TOPICS: RealtimeTopic[] = ['live', 'maintenance', 'shop', 'contests'];
 
 const writeEvent = (res: Response, event: string, data: unknown, id?: number): boolean => {
   try {

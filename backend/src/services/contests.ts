@@ -10,7 +10,7 @@ type Winner = { award_index: number; entry_id: string };
 type ContestRow = {
   id: string; title: string; description: string; submit_start: number; submit_end: number;
   pack_limit: number; awards_json: string; vote_start: number | null; vote_end: number | null;
-  vote_limit: number | null; published_at: number | null; winners_json: string | null;
+  vote_limit: number | null; published_at: number | null; closed_at: number | null; winners_json: string | null;
 };
 type EntryRow = {
   id: string; user_id: string; author: string | null; name: string; description: string; stickers_json: string;
@@ -68,7 +68,7 @@ function summary(c: ContestRow, now: number) {
     id: c.id, title: c.title, description: c.description, phase: phase(c, now),
     submit_start: Number(c.submit_start), submit_end: Number(c.submit_end), pack_limit: Number(c.pack_limit),
     awards: JSON.parse(c.awards_json) as Award[], vote_start: optionalTime(c.vote_start), vote_end: optionalTime(c.vote_end),
-    vote_limit: optionalTime(c.vote_limit), published_at: optionalTime(c.published_at)
+    vote_limit: optionalTime(c.vote_limit), published_at: optionalTime(c.published_at), closed_at: optionalTime(c.closed_at)
   };
 }
 const winnersOf = (c: ContestRow): Winner[] => c.published_at ? JSON.parse(c.winners_json || '[]') : [];
@@ -77,6 +77,26 @@ function* getContest(id: string, lock = false): ContestQuery<ContestRow> {
   check(row, '공모전을 찾을 수 없습니다.', 404);
   return row;
 }
+export function contestMenuStatus() {
+  return contestDb(false, function* () {
+    // Publication keeps the winners visible in navigation until an explicit close.
+    const [row] = yield* rows<{ opens: number | null }>(
+      'SELECT MIN(submit_start) AS opens FROM sticker_contests WHERE closed_at IS NULL'
+    );
+    const delay = row.opens === null ? null : Number(row.opens) - Date.now();
+    return { active: delay !== null && delay <= 0, startsInMs: delay !== null && delay > 0 ? delay : null };
+  });
+}
+
+export function closeContest(id: string) {
+  return contestDb(true, function* () {
+    const c = yield* getContest(id, true);
+    check(c.published_at !== null, '수상작 발표 후에 공모전을 닫을 수 있습니다.', 409);
+    if (c.closed_at === null) yield* write('UPDATE sticker_contests SET closed_at=? WHERE id=?', Date.now(), id);
+    return { ok: true };
+  });
+}
+
 export function listContests() {
   return contestDb(false, function* () {
     const result = yield* rows<ContestRow>('SELECT * FROM sticker_contests ORDER BY created_ms DESC, id');
