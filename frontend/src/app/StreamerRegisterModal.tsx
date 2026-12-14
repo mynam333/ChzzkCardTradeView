@@ -8,6 +8,7 @@ import { AlertModal, AlertType } from './AlertModal';
 
 interface ChzzkSearchResult {
   channelId: string;
+  isRegistered: boolean;
   channelName: string;
   channelImageUrl: string;
   followerCount?: number;
@@ -51,8 +52,10 @@ export const StreamerRegisterModal: React.FC<Props> = ({ className, children, on
   const close = () => { setOpen(false); reset(); };
 
   const handleSearch = async () => {
+    if (searching || registering) return;
     if (!keyword.trim()) { showAlert('입력 필요', '검색할 스트리머 명칭을 입력해 주세요.', 'warning'); return; }
     setSearching(true);
+    setResults([]);
     setSelected(null);
     try {
       const res = await apiFetch(`/streamers/search?keyword=${encodeURIComponent(keyword)}`);
@@ -91,6 +94,12 @@ export const StreamerRegisterModal: React.FC<Props> = ({ className, children, on
         close();
         onRegistered?.();
       } else {
+        if (data.error === 'Conflict') {
+          setResults(current => current.map(ch =>
+            ch.channelId === selected.channelId ? { ...ch, isRegistered: true } : ch
+          ));
+          setSelected(null);
+        }
         showAlert('등록 실패', data.message || '스트리머 등록에 실패했습니다.', 'error');
       }
     } catch {
@@ -128,7 +137,7 @@ export const StreamerRegisterModal: React.FC<Props> = ({ className, children, on
                 />
                 <button
                   onClick={handleSearch}
-                  disabled={searching}
+                  disabled={searching || registering}
                   className="rounded-lg bg-primary px-4 py-2 text-xs font-bold text-primary-foreground hover:bg-primary/90"
                 >
                   {searching ? '검색 중...' : '검색'}
@@ -141,20 +150,26 @@ export const StreamerRegisterModal: React.FC<Props> = ({ className, children, on
                   {results.map((ch) => {
                     const isSelected = selected?.channelId === ch.channelId;
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={ch.channelId}
+                        disabled={ch.isRegistered || registering}
+                        aria-pressed={isSelected}
                         onClick={() => setSelected(ch)}
-                        className={`flex items-center justify-between p-2 rounded-lg cursor-pointer transition ${isSelected ? 'bg-primary/10 border border-primary/40' : 'hover:bg-secondary/60 border border-transparent'}`}
+                        className={`flex w-full items-center gap-2.5 rounded-lg border p-2 text-left transition enabled:cursor-pointer ${isSelected ? 'bg-primary/10 border-primary/40' : 'border-transparent enabled:hover:bg-secondary/60'}`}
                       >
-                        <div className="flex items-center gap-2.5">
-                          <img src={ch.channelImageUrl} alt={ch.channelName} className="h-8 w-8 rounded-full border border-border/60 object-cover" />
-                          <div>
-                            <p className="text-xs font-bold text-foreground">{ch.channelName}</p>
-                            <p className="text-[9.5px] text-muted-foreground">{(ch.followerCount || 0).toLocaleString()} 팔로워</p>
-                          </div>
-                        </div>
-                        {isSelected && <Check className="h-4 w-4 text-primary" />}
-                      </div>
+                        <img src={ch.channelImageUrl} alt="" className="h-8 w-8 shrink-0 rounded-full border border-border/60 object-cover" />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center justify-between gap-2">
+                            <span className="truncate text-xs font-bold text-foreground">{ch.channelName}</span>
+                            {ch.isRegistered && (
+                              <span className="shrink-0 rounded-full bg-secondary px-2 text-[10px] font-bold leading-4 text-secondary-foreground">등록됨</span>
+                            )}
+                          </span>
+                          <span className="block text-[9.5px] text-muted-foreground">{(ch.followerCount || 0).toLocaleString()} 팔로워</span>
+                        </span>
+                        {isSelected && <Check className="h-4 w-4 shrink-0 text-primary" />}
+                      </button>
                     );
                   })}
                 </div>

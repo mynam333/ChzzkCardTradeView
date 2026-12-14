@@ -1049,10 +1049,14 @@ export const searchChzzkStreamer = async (req: Request, res: Response) => {
 
     const data = (await response.json()) as any;
     const channels = data.content?.data || [];
+    const channelIds = channels.map((item: any) => item.channel.channelId);
+    const registered = channelIds.length ? await streamerRepository.findByIds(channelIds) : [];
+    const registeredIds = new Set(registered.map(streamer => streamer.channel_id));
 
-    // 필요한 프사, 이름, 채널 ID 형태만 추출하여 프론트에 전달
+    // 이름 변경이나 동명이인과 관계없이 채널 ID로 등록 여부를 판별합니다.
     const mapped = channels.map((item: any) => ({
       channelId: item.channel.channelId,
+      isRegistered: registeredIds.has(item.channel.channelId),
       channelName: item.channel.channelName,
       channelImageUrl: item.channel.channelImageUrl,
       followerCount: item.channel.followerCount || 0,
