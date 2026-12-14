@@ -4,7 +4,7 @@ import { IS_PRODUCTION } from '../config';
 import crypto from 'crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import sharp from 'sharp';
+import { convertStickerImage } from '../services/stickerImage';
 import { getUploadsDir } from '../services/storagePaths';
 import * as shop from '../services/shopService';
 import { parseStickerPack } from '../services/stickerPack';
@@ -174,38 +174,9 @@ export const unequipFromCard = async (req: AuthenticatedRequest, res: Response) 
 
 // ===== 관리자 =====
 export const adminUploadStickerImage = async (req: AuthenticatedRequest, res: Response) => {
-  if (!req.file || req.file.size > 5 * 1024 * 1024) {
-    return res.status(400).json({ message: '5MB 이하의 스티커 이미지를 선택해 주세요.' });
-  }
-  let webp: Buffer;
-  let still: Buffer | undefined;
-  try {
-    const image = sharp(req.file.buffer, { limitInputPixels: 25_000_000 });
-    const metadata = await image.metadata();
-    if (!['jpeg', 'png', 'webp', 'gif'].includes(metadata.format || '')) {
-      return res.status(400).json({ message: 'PNG, WebP, JPEG, GIF 이미지를 선택해 주세요.' });
-    }
-    const frames = metadata.pages || 1;
-    if (frames > 180 || metadata.width * (metadata.pageHeight || metadata.height) * frames > 50_000_000) {
-      return res.status(400).json({ message: '최대 180프레임, 전체 5천만 화소까지 등록할 수 있습니다.' });
-    }
-    // Decode a separate first frame so a large inventory never starts hundreds of animations.
-    if (frames > 1) {
-      still = await image.resize(256, 256, { fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 90, alphaQuality: 100 }).toBuffer();
-      webp = await sharp(req.file.buffer, { animated: true, limitInputPixels: 50_000_000 })
-        .resize(480, 480, { fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 86, alphaQuality: 100, loop: metadata.loop, delay: metadata.delay }).toBuffer();
-      if (webp.length > 5 * 1024 * 1024) {
-        return res.status(400).json({ message: '변환한 스티커가 5MB를 넘습니다. 크기나 프레임 수를 줄여 주세요.' });
-      }
-    } else {
-      webp = await image.rotate().resize(640, 640, { fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 93, alphaQuality: 100 }).toBuffer();
-    }
-  } catch {
-    return res.status(400).json({ message: '이미지의 형식 또는 해상도를 확인해 주세요.' });
-  }
+  const result = await convertStickerImage(req.file);
+  if ('message' in result) return res.status(400).json(result);
+  const { webp, still } = result;
   try {
     const directory = path.join(getUploadsDir(), 'stickers');
     const file = crypto.createHash('sha256').update(webp).digest('hex') + '.webp';

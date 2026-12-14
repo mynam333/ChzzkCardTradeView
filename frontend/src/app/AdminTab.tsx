@@ -24,6 +24,7 @@ import {
   Award,
   Ticket,
   Trophy,
+  Sticker,
   Activity,
   BarChart3,
   Clock3,
@@ -59,10 +60,11 @@ import { StickerPackEditor, stickerPackError } from './StickerPackEditor';
 import { parseStickerPack, type StickerDefinition } from '@/lib/stickers';
 import { AdminTitlesTab } from './AdminTitlesTab';
 import { AdminAchievementsTab } from './AdminAchievementsTab';
+import { AdminContestsTab } from './AdminContestsTab';
 import { formatLocalDateTime, formatLocalDateTimeInput, localDateTimeInputToIso, parseAppDate } from '@/lib/time';
 import styles from './AdminTab.module.css';
 
-type AdminSubTab = 'dashboard' | 'insights' | 'users' | 'titles' | 'achievements' | 'coupons' | 'announcements' | 'push' | 'reports' | 'asset-events' | 'streamers' | 'shop' | 'maintenance';
+type AdminSubTab = 'dashboard' | 'insights' | 'users' | 'titles' | 'achievements' | 'contests' | 'coupons' | 'announcements' | 'push' | 'reports' | 'asset-events' | 'streamers' | 'shop' | 'maintenance';
 type PushTargetType = 'default' | 'coupon';
 type InsightsRange = '24h' | '7d' | '30d' | 'all';
 type InsightsGranularity = 'hour' | 'day' | 'month';
@@ -212,6 +214,7 @@ export const AdminTab: React.FC = () => {
     tabParam === 'users' ||
     tabParam === 'titles' ||
     tabParam === 'achievements' ||
+    tabParam === 'contests' ||
     tabParam === 'coupons' ||
     tabParam === 'announcements' ||
     tabParam === 'push' ||
@@ -228,7 +231,7 @@ export const AdminTab: React.FC = () => {
   useEffect(() => {
     const param = searchParams.get('tab') as AdminSubTab | null;
     if (param && [
-      'dashboard', 'insights', 'users', 'titles', 'achievements', 'coupons', 'announcements',
+      'dashboard', 'insights', 'users', 'titles', 'achievements', 'contests', 'coupons', 'announcements',
       'push', 'reports', 'asset-events', 'streamers', 'shop', 'maintenance'
     ].includes(param)) {
       setSubTab(param);
@@ -1667,6 +1670,7 @@ export const AdminTab: React.FC = () => {
         { id: 'users', label: '유저', icon: Users },
         { id: 'titles', label: '칭호', icon: Award },
         { id: 'achievements', label: '업적', icon: Trophy },
+        { id: 'contests', label: '스티커 공모전', icon: Sticker },
         { id: 'streamers', label: '스트리머 이미지', icon: ImageIcon }
       ]
     },
@@ -2062,6 +2066,7 @@ export const AdminTab: React.FC = () => {
       {subTab === 'users' && <AdminUsersTab />}
       {subTab === 'titles' && <AdminTitlesTab />}
       {subTab === 'achievements' && <AdminAchievementsTab />}
+      {subTab === 'contests' && <AdminContestsTab />}
 
       {/* 쿠폰 */}
       {subTab === 'coupons' && (

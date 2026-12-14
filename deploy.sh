@@ -493,6 +493,8 @@ for writable in package.json pnpm-workspace.yaml backend/package.json ecosystem.
 done
 ensure_runtime_writable_dir "backups"
 ensure_runtime_writable_dir "public/uploads"
+contest_uploads="$(env_value UPLOADS_DIR public/uploads)"
+ensure_runtime_writable_dir "${contest_uploads%/}-contest-private"
 
 if [ "${SKIP_DB_BACKUP:-false}" != "true" ] && command -v mysqldump >/dev/null 2>&1; then
   if [ -n "${DB_HOST_VALUE}" ] && [ -n "${DB_USER_VALUE}" ] && [ -n "${DB_NAME_VALUE}" ]; then

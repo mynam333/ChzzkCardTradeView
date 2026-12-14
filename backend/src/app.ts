@@ -203,8 +203,14 @@ const globalApiLimiter = rateLimit({
   max: readIntegerEnv('GLOBAL_API_RATE_LIMIT_MAX', 600, { min: 0 }),
   key: 'global-api'
 });
+// A single gallery can load several hundred thumbnails. Keep those reads
+// separate so browsing entries does not block voting or other API calls.
+const contestImageLimiter = rateLimit({ windowMs: 60_000, max: 1200, key: 'contest-images' });
 app.use('/api', (req: Request, res: Response, next: NextFunction) => {
   if (req.path === '/image-proxy' || req.path === '/api/image-proxy') return next();
+  if (req.method === 'GET' && /^\/contests\/[a-f0-9-]{36}\/images\/[a-f0-9]{64}\/[a-f0-9]{64}(?:-still)?\.webp$/.test(req.path)) {
+    return contestImageLimiter(req, res, next);
+  }
   return globalApiLimiter(req, res, next);
 });
 

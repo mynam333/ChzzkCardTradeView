@@ -1,4 +1,4 @@
-import { memo, type CSSProperties } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { API_BASE_URL } from '@/lib/api';
 import type { PlacedSticker, StickerDefinition, StickerEffect } from '@/lib/stickers';
 import styles from './StickerArt.module.css';
@@ -31,10 +31,66 @@ const finishes: Record<StickerEffect, string> = {
   glow: glow.finish,
 };
 
-export const StickerArt = memo(function StickerArt({ sticker, animated = false }: { sticker: Design; animated?: boolean }) {
+type ArtProps = { sticker: Design; animated?: boolean };
+
+// Cross-origin CSS masks omit session cookies. Fetch protected entries once
+// near the viewport and share the local URL between the picture and its masks.
+function ContestArt({ sticker, animated = false }: ArtProps) {
+  const frame = useRef<HTMLSpanElement>(null);
+  const [image, setImage] = useState<{ src: string; url: string }>();
+  const [failed, setFailed] = useState(false);
+  const [reduce, setReduce] = useState(true);
+  const src = sticker.animated && (!animated || reduce) ? sticker.image_url.replace(/\.webp$/, '-still.webp') : sticker.image_url;
+  useEffect(() => {
+    if (!animated || !sticker.animated) return;
+    const pref = matchMedia('(prefers-reduced-motion: reduce)');
+    const change = () => setReduce(pref.matches);
+    change();
+    pref.addEventListener('change', change);
+    return () => pref.removeEventListener('change', change);
+  }, [animated, sticker.animated]);
+  useEffect(() => {
+    const controller = new AbortController();
+    let local: string | undefined;
+    const load = async () => {
+      try {
+        const response = await fetch(assetHost + src, { credentials: 'include', signal: controller.signal });
+        if (!response.ok) throw new Error();
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        local = URL.createObjectURL(blob);
+        setImage({ src, url: local });
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      }
+    };
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(e => e.isIntersecting)) return;
+      observer.disconnect();
+      void load();
+    }, { rootMargin: '180px' });
+    observer.observe(frame.current!);
+    return () => {
+      observer.disconnect();
+      controller.abort();
+      if (local) URL.revokeObjectURL(local);
+    };
+  }, [src]);
+  return <span ref={frame} className={styles.art}>
+    {image?.src === src
+      ? <Artwork sticker={sticker} animated={animated} local={image.url} />
+      : failed && <span role="img" aria-label="이미지를 불러오지 못했습니다.">—</span>}
+  </span>;
+}
+
+export const StickerArt = memo(function StickerArt(props: ArtProps) {
+  return props.sticker.image_url.startsWith('/api/contests/') ? <ContestArt {...props} /> : <Artwork {...props} />;
+});
+
+function Artwork({ sticker, animated = false, local }: ArtProps & { local?: string }) {
   const full = assetHost + sticker.image_url;
-  const still = sticker.animated ? full.replace(/\.webp$/, '-still.webp') : full;
-  const src = animated ? full : still;
+  const still = local ?? (sticker.animated ? full.replace(/\.webp$/, '-still.webp') : full);
+  const src = local ?? (animated ? full : still);
   const finish = finishes[sticker.effect];
   const radians = (sticker.rotation ?? 0) * Math.PI / 180;
   // Keep repeat copies out of sync without restarting motion during a drag.
@@ -50,7 +106,7 @@ export const StickerArt = memo(function StickerArt({ sticker, animated = false }
         '--facing-y': Math.sin(radians)
       } as CSSProperties}>
       <picture>
-        {animated && sticker.animated && <source media="(prefers-reduced-motion: reduce)" srcSet={still} />}
+        {!local && animated && sticker.animated && <source media="(prefers-reduced-motion: reduce)" srcSet={still} />}
         <img src={src} alt={sticker.name} draggable={false} loading={animated ? 'eager' : 'lazy'} decoding="async" />
       </picture>
       {finish && <>
@@ -60,7 +116,7 @@ export const StickerArt = memo(function StickerArt({ sticker, animated = false }
       </>}
     </span>
   );
-});
+}
 
 export function StickerLayer({ stickers, animated = false }: { stickers?: PlacedSticker[]; animated?: boolean }) {
   if (!stickers?.length) return null;

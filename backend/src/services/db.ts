@@ -410,7 +410,68 @@ const normalizeMysqlIsoDateColumn = async (db: MysqlDb, table: string, column: s
   }
 };
 
+async function ensureContestSchema(db: MysqlDb | PostgresDb, dialect: 'mysql' | 'postgres') {
+  const mysql = dialect === 'mysql';
+  const suffix = mysql ? ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci' : '';
+  await db.run(`CREATE TABLE IF NOT EXISTS sticker_contests (
+      id VARCHAR(36) PRIMARY KEY,
+      title VARCHAR(64) NOT NULL,
+      description TEXT NOT NULL,
+      submit_start BIGINT NOT NULL,
+      submit_end BIGINT NOT NULL,
+      pack_limit INTEGER NOT NULL,
+      awards_json TEXT NOT NULL,
+      vote_start BIGINT,
+      vote_end BIGINT,
+      vote_limit INTEGER,
+      winners_json TEXT,
+      published_at BIGINT,
+      created_ms BIGINT NOT NULL
+  )${suffix}`);
+  await db.run(`CREATE TABLE IF NOT EXISTS sticker_contest_entries (
+      id VARCHAR(36) PRIMARY KEY,
+      contest_id VARCHAR(36) NOT NULL,
+      user_id VARCHAR(191) NOT NULL,
+      owner_key VARCHAR(64) NOT NULL,
+      name VARCHAR(40) NOT NULL,
+      description TEXT NOT NULL,
+      stickers_json TEXT NOT NULL,
+      sticker_count INTEGER NOT NULL,
+      owns_rights INTEGER NOT NULL CHECK (owns_rights = 1),
+      agrees_to_use INTEGER NOT NULL CHECK (agrees_to_use = 1),
+      consent_version INTEGER NOT NULL,
+      consented_at BIGINT NOT NULL,
+      submitted_at BIGINT NOT NULL,
+      status VARCHAR(12) NOT NULL DEFAULT 'pending',
+      reason TEXT NOT NULL,
+      UNIQUE (contest_id, user_id),
+      UNIQUE (contest_id, owner_key),
+      FOREIGN KEY (contest_id) REFERENCES sticker_contests(id) ON DELETE CASCADE
+  )${suffix}`);
+  await db.run(`CREATE TABLE IF NOT EXISTS sticker_contest_activity (
+      contest_id VARCHAR(36) NOT NULL,
+      entry_id VARCHAR(36) NOT NULL,
+      user_id VARCHAR(191) NOT NULL,
+      first_view BIGINT,
+      revisited INTEGER NOT NULL DEFAULT 0,
+      bookmarked INTEGER NOT NULL DEFAULT 0,
+      voted_at BIGINT,
+      emoji VARCHAR(64)${mysql ? ' COLLATE utf8mb4_bin' : ''},
+      ${mysql ? 'KEY idx_contest_participation (contest_id, user_id, voted_at),' : ''}
+      PRIMARY KEY (entry_id, user_id),
+      FOREIGN KEY (entry_id) REFERENCES sticker_contest_entries(id) ON DELETE CASCADE,
+      FOREIGN KEY (contest_id) REFERENCES sticker_contests(id) ON DELETE CASCADE
+  )${suffix}`);
+  if (!mysql) {
+    await db.run('CREATE INDEX IF NOT EXISTS idx_contest_participation ON sticker_contest_activity(contest_id, user_id, voted_at)');
+    for (const table of ['sticker_contests', 'sticker_contest_entries', 'sticker_contest_activity']) {
+      await db.run(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`);
+    }
+  }
+}
+
 const ensureMysqlCompatibilityMigrations = async (db: MysqlDb) => {
+  await ensureContestSchema(db, 'mysql');
   await db.run(`CREATE TABLE IF NOT EXISTS card_stickers (
     user_id VARCHAR(191) NOT NULL,
     item_id BIGINT NOT NULL,
@@ -923,6 +984,7 @@ const ensureMysqlCompatibilityMigrations = async (db: MysqlDb) => {
 };
 
 export const ensurePostgresCompatibilityMigrations = async (db: PostgresDb) => {
+  await ensureContestSchema(db, 'postgres');
   await db.run(`CREATE TABLE IF NOT EXISTS card_stickers (
     user_id TEXT NOT NULL,
     item_id INTEGER NOT NULL,
@@ -1441,7 +1503,7 @@ export const ensurePostgresCompatibilityMigrations = async (db: PostgresDb) => {
 };
 
 // All processes in a release use the same emitted migration and base schema.
-const compatibilityHash = createHash('sha256').update(ensurePostgresCompatibilityMigrations.toString()).digest('hex');
+const compatibilityHash = createHash('sha256').update(ensurePostgresCompatibilityMigrations.toString()).update(ensureContestSchema.toString()).digest('hex');
 const compatibilityKey = 'postgres_compatibility_revision';
 
 const readCompatibilityRevision = async (db: PostgresDb) => {

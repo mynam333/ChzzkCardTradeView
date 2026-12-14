@@ -18,6 +18,7 @@
     "@types/canvas-confetti": "^1.9.0",
     "canvas-confetti": "^1.9.4",
     "clsx": "^2.1.1",
+    "emoji-picker-react": "5.1.5",
     "html-to-image": "^1.11.13",
     "lucide-react": "^1.17.0",
     "marked": "^18.0.5",

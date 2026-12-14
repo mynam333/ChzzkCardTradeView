@@ -23,14 +23,17 @@ export function parseStickerPack(style: unknown): StickerDefinition[] {
     try { parsed = JSON.parse(style); } catch { return []; }
   }
   if (!parsed || typeof parsed !== 'object' || !('stickers' in parsed)) return [];
-  const rows = parsed.stickers;
+  return parseStickerRows(parsed.stickers, validImageUrl);
+}
+
+export function parseStickerRows(rows: unknown, acceptsImage: (url: unknown) => boolean): StickerDefinition[] {
   if (!Array.isArray(rows) || rows.length < 1 || rows.length > 24) return [];
   const ids = new Set<string>();
   const result: StickerDefinition[] = [];
   for (const row of rows) {
     if (typeof row?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(row.id) || ids.has(row.id)) return [];
     if (typeof row.name !== 'string' || !row.name.trim() || row.name.length > 40) return [];
-    if (!validImageUrl(row.image_url) || !STICKER_EFFECTS.includes(row.effect)) return [];
+    if (!acceptsImage(row.image_url) || !STICKER_EFFECTS.includes(row.effect)) return [];
     ids.add(row.id);
     result.push({ id: row.id, name: row.name.trim(), image_url: row.image_url, effect: row.effect,
       ...(row.animated === true ? { animated: true } : {}) });

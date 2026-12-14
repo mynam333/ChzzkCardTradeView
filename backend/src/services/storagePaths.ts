@@ -15,6 +15,9 @@ export const getSqliteDbPath = (): string =>
 export const getUploadsDir = (): string =>
   resolveStoragePath(process.env.UPLOADS_DIR, path.join(projectRoot, 'public/uploads'));
 
+// A sibling of the static mount, outside the public /uploads and proxy roots.
+export const getContestImagesDir = (): string => getUploadsDir() + '-contest-private';
+
 export const ensureParentDirectory = (filePath: string): void => {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
 };

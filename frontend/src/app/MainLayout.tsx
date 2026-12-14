@@ -15,6 +15,7 @@ import {
   Shield,
   Store,
   Gamepad2,
+  Sticker,
   Award
 } from 'lucide-react';
 import Image from 'next/image';
@@ -67,13 +68,14 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
     { id: 'inventory', label: '보관함', icon: Layers },
     { id: 'arcade', label: '미니게임', icon: Gamepad2 },
     { id: 'achievements', label: '업적&미션', icon: Award },
+    { id: 'contests', label: '스티커 공모전', icon: Sticker },
     { id: 'friends', label: '친구', icon: MessageCircle },
     { id: 'my-info', label: '내 정보', icon: User },
     ...(user?.role === 'ADMIN'
       ? [{ id: 'admin' as TabId, label: '관리자', icon: Shield }]
       : []),
   ];
-  const mobileNavOrder: TabId[] = ['inventory', 'shop', 'main', 'achievements', 'friends', 'arcade', 'my-info', 'admin'];
+  const mobileNavOrder: TabId[] = ['inventory', 'shop', 'main', 'achievements', 'friends', 'arcade', 'contests', 'my-info', 'admin'];
   const mobileNavItems = mobileNavOrder
     .map((id) => navItems.find((item) => item.id === id))
     .filter((item): item is NavItem => Boolean(item));

@@ -22,10 +22,10 @@ import { AlertModal } from './AlertModal';
 import { EasterEggProvider } from './EasterEggProvider';
 import { CheckCircle, AlertTriangle, XCircle, Info, X } from 'lucide-react';
 
-export type TabId = 'main' | 'shop' | 'inventory' | 'achievements' | 'friends' | 'my-info' | 'admin' | 'arcade';
+export type TabId = 'main' | 'shop' | 'inventory' | 'achievements' | 'contests' | 'friends' | 'my-info' | 'admin' | 'arcade';
 type ShopSubTabId = 'gacha_shop';
 
-const VALID_TABS: TabId[] = ['main', 'shop', 'inventory', 'achievements', 'friends', 'my-info', 'admin', 'arcade'];
+const VALID_TABS: TabId[] = ['main', 'shop', 'inventory', 'achievements', 'contests', 'friends', 'my-info', 'admin', 'arcade'];
 const SHOP_SUB_TABS: ShopSubTabId[] = ['gacha_shop'];
 const APP_INIT_API_TIMEOUT_MS = 6_000;
 
@@ -554,6 +554,7 @@ const AppProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
     if (pathname.startsWith('/shop')) return 'shop';
     if (pathname.startsWith('/inventory')) return 'inventory';
     if (pathname.startsWith('/achievements')) return 'achievements';
+    if (pathname.startsWith('/contests')) return 'contests';
     if (pathname.startsWith('/friends')) return 'friends';
     if (pathname.startsWith('/my-info')) return 'my-info';
     if (pathname.startsWith('/admin')) return 'admin';

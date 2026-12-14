@@ -710,3 +710,53 @@ CREATE TABLE IF NOT EXISTS analytics_hourly_rollups (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;
+
+CREATE TABLE IF NOT EXISTS sticker_contests (
+    id VARCHAR(36) PRIMARY KEY,
+    title VARCHAR(64) NOT NULL,
+    description TEXT NOT NULL,
+    submit_start BIGINT NOT NULL,
+    submit_end BIGINT NOT NULL,
+    pack_limit INTEGER NOT NULL,
+    awards_json TEXT NOT NULL,
+    vote_start BIGINT,
+    vote_end BIGINT,
+    vote_limit INTEGER,
+    winners_json TEXT,
+    published_at BIGINT,
+    created_ms BIGINT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS sticker_contest_entries (
+    id VARCHAR(36) PRIMARY KEY,
+    contest_id VARCHAR(36) NOT NULL,
+    user_id VARCHAR(191) NOT NULL,
+    owner_key VARCHAR(64) NOT NULL,
+    name VARCHAR(40) NOT NULL,
+    description TEXT NOT NULL,
+    stickers_json TEXT NOT NULL,
+    sticker_count INTEGER NOT NULL,
+    owns_rights INTEGER NOT NULL CHECK (owns_rights = 1),
+    agrees_to_use INTEGER NOT NULL CHECK (agrees_to_use = 1),
+    consent_version INTEGER NOT NULL,
+    consented_at BIGINT NOT NULL,
+    submitted_at BIGINT NOT NULL,
+    status VARCHAR(12) NOT NULL DEFAULT 'pending',
+    reason TEXT NOT NULL,
+    UNIQUE (contest_id, user_id),
+    UNIQUE (contest_id, owner_key),
+    FOREIGN KEY (contest_id) REFERENCES sticker_contests(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS sticker_contest_activity (
+    contest_id VARCHAR(36) NOT NULL,
+    entry_id VARCHAR(36) NOT NULL,
+    user_id VARCHAR(191) NOT NULL,
+    first_view BIGINT,
+    revisited INTEGER NOT NULL DEFAULT 0,
+    bookmarked INTEGER NOT NULL DEFAULT 0,
+    voted_at BIGINT,
+    emoji VARCHAR(64) COLLATE utf8mb4_bin,
+    KEY idx_contest_participation (contest_id, user_id, voted_at),
+    PRIMARY KEY (entry_id, user_id),
+    FOREIGN KEY (entry_id) REFERENCES sticker_contest_entries(id) ON DELETE CASCADE,
+    FOREIGN KEY (contest_id) REFERENCES sticker_contests(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

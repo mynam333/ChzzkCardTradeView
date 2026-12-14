@@ -694,3 +694,53 @@ CREATE INDEX IF NOT EXISTS idx_minigame_sessions_status_created
     ON minigame_sessions(status, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_minigame_sessions_user_game_status_created
     ON minigame_sessions(user_id, game_type, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sticker_contests (
+    id VARCHAR(36) PRIMARY KEY,
+    title VARCHAR(64) NOT NULL,
+    description TEXT NOT NULL,
+    submit_start BIGINT NOT NULL,
+    submit_end BIGINT NOT NULL,
+    pack_limit INTEGER NOT NULL,
+    awards_json TEXT NOT NULL,
+    vote_start BIGINT,
+    vote_end BIGINT,
+    vote_limit INTEGER,
+    winners_json TEXT,
+    published_at BIGINT,
+    created_ms BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sticker_contest_entries (
+    id VARCHAR(36) PRIMARY KEY,
+    contest_id VARCHAR(36) NOT NULL,
+    user_id VARCHAR(191) NOT NULL,
+    owner_key VARCHAR(64) NOT NULL,
+    name VARCHAR(40) NOT NULL,
+    description TEXT NOT NULL,
+    stickers_json TEXT NOT NULL,
+    sticker_count INTEGER NOT NULL,
+    owns_rights INTEGER NOT NULL CHECK (owns_rights = 1),
+    agrees_to_use INTEGER NOT NULL CHECK (agrees_to_use = 1),
+    consent_version INTEGER NOT NULL,
+    consented_at BIGINT NOT NULL,
+    submitted_at BIGINT NOT NULL,
+    status VARCHAR(12) NOT NULL DEFAULT 'pending',
+    reason TEXT NOT NULL,
+    UNIQUE (contest_id, user_id),
+    UNIQUE (contest_id, owner_key),
+    FOREIGN KEY (contest_id) REFERENCES sticker_contests(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS sticker_contest_activity (
+    contest_id VARCHAR(36) NOT NULL,
+    entry_id VARCHAR(36) NOT NULL,
+    user_id VARCHAR(191) NOT NULL,
+    first_view BIGINT,
+    revisited INTEGER NOT NULL DEFAULT 0,
+    bookmarked INTEGER NOT NULL DEFAULT 0,
+    voted_at BIGINT,
+    emoji VARCHAR(64),
+    PRIMARY KEY (entry_id, user_id),
+    FOREIGN KEY (entry_id) REFERENCES sticker_contest_entries(id) ON DELETE CASCADE,
+    FOREIGN KEY (contest_id) REFERENCES sticker_contests(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_contest_participation ON sticker_contest_activity(contest_id, user_id, voted_at);

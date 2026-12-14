@@ -31,7 +31,9 @@ dist/
 
 # uploaded media (local storage mode)
 /public/uploads/
+/public/uploads-contest-private/
 /backend/public/uploads/
+/backend/public/uploads-contest-private/
 
 # misc
 .DS_Store
