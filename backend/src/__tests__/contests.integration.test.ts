@@ -84,6 +84,71 @@ describe('스티커 공모전', () => {
   const view = (entry: string, user: string) => interact(id, entry, user, 'view', {});
   const react = (entry: string, user: string, emoji: string | null) => interact(id, entry, user, 'reaction', { emoji });
 
+  function notices(event: 'review' | 'schedule' | 'result') {
+    return db.prepare(`SELECT id, user_id, title || ' ' || COALESCE(body, '') AS message, link, is_read
+      FROM notifications WHERE group_key = ? ORDER BY user_id`).all(`contest:${id}:${event}`) as {
+      id: number; user_id: string; message: string; link: string; is_read: number;
+    }[];
+  }
+
+  it('keeps the review reason private and refreshes the same notification only for a changed decision', async () => {
+    const [entry_id] = await openReview();
+    const rejected = { entry_id, status: 'rejected', reason: '이미지에 개인정보가 포함되어 있습니다.' };
+    await reviewEntry(id, rejected);
+    const [first] = notices('review');
+    expect(first).toMatchObject({ user_id: 'alice', link: `contests?id=${id}`, is_read: 0 });
+    expect(first.message).toContain('반려');
+    expect(first.message).toContain(rejected.reason);
+    expect(db.prepare('SELECT user_id FROM notifications').all()).toEqual([{ user_id: 'alice' }]);
+
+    db.prepare('UPDATE notifications SET is_read=1 WHERE id=?').run(first.id);
+    await reviewEntry(id, rejected);
+    expect(notices('review')).toEqual([{ ...first, is_read: 1 }]);
+    await reviewEntry(id, { entry_id, status: 'approved' });
+    expect(notices('review')).toEqual([{ ...first, message: expect.stringContaining('승인') }]);
+    expect(notices('review')[0].message).not.toContain(rejected.reason);
+  });
+
+  it('sends the voting schedule and one personalized result per approved artist, combining multiple awards', async () => {
+    const [a, b, ...others] = await openReview();
+    for (const entry_id of [a, b]) await reviewEntry(id, { entry_id, status: 'approved' });
+    for (const entry_id of others) await reviewEntry(id, { entry_id, status: 'rejected' });
+    await scheduleVoting(id, schedule);
+    const scheduled = notices('schedule');
+    expect(scheduled.map(n => n.user_id)).toEqual(['alice', 'bob']);
+    for (const n of scheduled) {
+      expect(n.link).toBe(`contests?id=${id}`);
+      expect(n.message).toMatch(/KST|한국 시간/);
+    }
+    now = voteEnd;
+    const winners = settings.awards.map((_, award_index) => ({ award_index, entry_id: a }));
+    expect(notices('result')).toEqual([]);
+    await publishWinners(id, { winners });
+    await expect(publishWinners(id, { winners })).rejects.toMatchObject({ status: 409 });
+    const results = notices('result');
+    expect(results.map(n => n.user_id)).toEqual(['alice', 'bob']);
+    for (const n of results) expect(n.link).toBe(`contests?id=${id}`);
+    for (const { name, prize } of settings.awards) {
+      expect(results[0].message).toContain(name);
+      expect(results[0].message).toContain(prize);
+      expect(results[1].message).not.toContain(prize);
+    }
+  });
+
+  it('rolls back publication when a notification cannot be stored and supports retry', async () => {
+    const [entry_id] = await openVoting();
+    now = voteEnd;
+    const winners = [{ award_index: 0, entry_id }];
+    db.exec(`CREATE TRIGGER fail_notice BEFORE INSERT ON notifications WHEN NEW.user_id = 'bob'
+      BEGIN SELECT RAISE(ABORT, 'notice unavailable'); END`);
+    await expect(publishWinners(id, { winners })).rejects.toThrow('notice unavailable');
+    expect(notices('result')).toEqual([]);
+    expect(await publicContestDetail(id, 'one')).toMatchObject({ contest: { phase: 'tally' }, winners: [] });
+    db.exec('DROP TRIGGER fail_notice');
+    await publishWinners(id, { winners });
+    expect(notices('result').map(n => n.user_id)).toEqual(artists);
+  });
+
   it('requires both consents and enforces the current contest limit on submission and replacement', async () => {
     const pack = await draft('alice');
     expect((await listContests())[0]).toMatchObject({ phase: 'upcoming', awards: settings.awards });

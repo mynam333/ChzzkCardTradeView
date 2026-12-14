@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { Award, CalendarDays, CircleCheck, LoaderCircle, RefreshCw, ShieldCheck, Sticker, Trophy } from 'lucide-react';
-import type { Contest, ContestDetail, ContestPhase, MyEntry } from '@/lib/contests';
+import { contestNotificationEvent, selectContest, type Contest, type ContestDetail, type ContestPhase, type MyEntry } from '@/lib/contests';
 import type { StickerDefinition } from '@/lib/stickers';
 import { useApp } from './AppContext';
 import { StickerPackEditor, stickerPackError } from './StickerPackEditor';
@@ -26,49 +27,55 @@ function period(start: number, end: number) {
   return first + ' ~ ' + (first.slice(0, 5) === last.slice(0, 5) ? last.slice(5) : last);
 }
 const day = 86_400_000;
+const reviewNotice = '부적절한 이미지가 포함된 출품작은 심사 과정에서 관리자의 판단에 따라 반려될 수 있습니다.';
 type Submission = Pick<MyEntry, 'name' | 'description' | 'stickers'> & { owns_rights: true; agrees_to_use: true };
 
 export function ContestTab() {
   const { user, authLoading } = useApp();
   if (authLoading) return <Loading />;
   if (!user) return <Notice message="공모전에 참여하려면 로그인이 필요합니다." />;
-  return <ContestList key={user.id} />;
+  return <Suspense fallback={<Loading />}><ContestList key={user.id} /></Suspense>;
 }
 
 function Loading() {
   return <p role="status" className={styles.notice}><LoaderCircle className="mx-auto size-6 animate-spin text-primary" />공모전을 불러오고 있습니다.</p>;
 }
 
-function Notice({ message, retry }: { message: string; retry?: () => void }) {
+function Notice({ message, retry, label = '다시 시도' }: { message: string; retry?: () => void; label?: string }) {
   return (
     <div className={styles.notice}>
       <Sticker className="mx-auto size-7 text-primary" />
       <h2 className="text-lg font-black">스티커 공모전</h2>
       <p>{message}</p>
-      {retry && <button onClick={retry} className={styles.secondary}>다시 시도</button>}
+      {retry && <button onClick={retry} className={styles.secondary}>{label}</button>}
     </div>
   );
 }
 
 function ContestList() {
-  const [items, setItems] = useState<Contest[]>();
-  const [error, setError] = useState('');
-  const [attempt, setAttempt] = useState(0);
-  const [selected, setSelected] = useState('');
+  const requested = useSearchParams().get('id');
+  const [result, setResult] = useState<{ requested: string | null; items: Contest[]; error?: string }>();
+  const selected = result && selectContest(result.items, requested);
+  // A notification can refer to a contest created since this page loaded.
+  const needsList = !result || (!selected && result.requested !== requested);
   useEffect(() => {
+    if (!needsList) return;
     const controller = new AbortController();
-    contestRequest<Contest[]>('/contests', { signal: controller.signal }).then(list => {
-      if (controller.signal.aborted) return;
-      setItems(list);
-      setSelected((list.find(c => c.phase === 'voting' || c.phase === 'submission') ?? list[0])?.id ?? '');
-    }).catch(e => { if (!controller.signal.aborted) setError(e.message); });
+    contestRequest<Contest[]>('/contests', { signal: controller.signal }).then(items => {
+      if (!controller.signal.aborted) setResult({ requested, items });
+    }).catch(e => {
+      if (!controller.signal.aborted) setResult({ requested, items: [], error: e.message });
+    });
     return () => controller.abort();
-  }, [attempt]);
+  }, [needsList, requested]);
 
-  if (error) return <Notice message={error} retry={() => { setError(''); setAttempt(i => i + 1); }} />;
-  if (!items) return <Loading />;
-  if (!items.length) return <Notice message="현재 등록된 공모전이 없습니다." />;
-  return <ContestRound key={selected} id={selected} items={items} onSelect={setSelected} />;
+  if (!result || needsList) return <Loading />;
+  if (result.error) return <Notice message={result.error} retry={() => setResult(undefined)} />;
+  if (!result.items.length) return <Notice message="현재 등록된 공모전이 없습니다." />;
+  if (!selected) return <Notice message="해당 공모전을 찾을 수 없습니다." label="다른 공모전 보기"
+    retry={() => window.history.replaceState(null, '', '/contests')} />;
+  return <ContestRound key={selected} id={selected} items={result.items}
+    onSelect={to => window.history.pushState(null, '', '/contests?id=' + encodeURIComponent(to))} />;
 }
 
 function ContestRound({ id, items, onSelect }: { id: string; items: Contest[]; onSelect: (id: string) => void }) {
@@ -114,6 +121,24 @@ function ContestRound({ id, items, onSelect }: { id: string; items: Contest[]; o
       document.removeEventListener('visibilitychange', visible);
     };
   }, [reload]);
+
+  const canLeave = useCallback(() =>
+    !dirty || window.confirm('저장하지 않은 내용이 사라집니다. 다른 공모전을 여시겠습니까?'), [dirty]);
+
+  useEffect(() => {
+    const opening = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === id) {
+        void reload();
+      } else if (pending || uploading) {
+        event.preventDefault();
+        toast('현재 작업이 끝나면 다른 공모전을 열 수 있습니다.', 'info');
+      } else if (!canLeave()) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener(contestNotificationEvent, opening);
+    return () => window.removeEventListener(contestNotificationEvent, opening);
+  }, [id, reload, pending, uploading, toast, canLeave]);
 
   // Hide expired results even when the next request fails or the device clock is in a different zone.
   const contest = detail?.contest;
@@ -188,7 +213,7 @@ function ContestRound({ id, items, onSelect }: { id: string; items: Contest[]; o
   const canRank = phase === 'voting' && vote_end && now < vote_end - day && !!detail.ranking;
   const gallery = ['voting', 'tally', 'published'].includes(phase);
   const changeContest = (to: string) => {
-    if (!dirty || window.confirm('저장하지 않은 내용이 사라집니다. 다른 공모전을 여시겠습니까?')) onSelect(to);
+    if (canLeave()) onSelect(to);
   };
 
   return (
@@ -243,6 +268,7 @@ function ContestRound({ id, items, onSelect }: { id: string; items: Contest[]; o
               <p>{visiblePhase === 'upcoming' ? `${date.format(submit_start)}부터 한 사람당 한 팩을 제출할 수 있습니다. 한 팩에 최대 ${contest.pack_limit}종까지 등록할 수 있습니다.`
                 : visiblePhase === 'scheduled' && vote_start ? `${date.format(vote_start)}부터 1인당 최대 ${contest.vote_limit}개 작품에 투표할 수 있습니다.`
                 : '접수가 종료되었습니다. 검수가 끝나면 투표 일정이 공개됩니다.'}</p>
+              {visiblePhase === 'upcoming' && <p>{reviewNotice}</p>}
             </div>}
           {detail.mine && !accepting && <div className={styles.overview}>
             <h3 className="text-sm font-black">내 출품작 · {detail.mine.name}</h3>
@@ -293,7 +319,10 @@ function EntryForm({ contest, mine, pending, uploading, setUploading, setDirty, 
   return (
     <fieldset className={styles.editor} disabled={pending}>
       <h3 className="text-base font-black">{mine ? '내 출품작' : '스티커 팩 제출'}</h3>
-      <p className="text-xs leading-relaxed text-muted-foreground">한 사람당 한 팩을 제출할 수 있습니다. 접수 마감 전까지 수정하거나 취소할 수 있습니다.</p>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        한 사람당 한 팩을 제출할 수 있습니다. 접수 마감 전까지 수정하거나 취소할 수 있습니다.<br />
+        {reviewNotice}
+      </p>
       {mine && <p className={styles.saved}><CircleCheck size={16} />{submissionStatus(mine)}</p>}
       <label className={styles.field}>스티커 팩 이름
         <input value={name} maxLength={40} placeholder="스티커 팩 이름" onChange={e => { changed(); setName(e.target.value); }} />

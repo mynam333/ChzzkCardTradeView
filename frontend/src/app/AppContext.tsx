@@ -6,6 +6,7 @@ import { API_BASE_URL, apiFetch, isAuthed, setAuthFlag, clearAuthFlag, invalidat
 import { createSessionRefresh, readSessionUser, type SessionUser } from '@/lib/sessionRefresh';
 import { normalizeImageBlindKey } from '@/lib/imageBlind';
 import { getRealtimeTopicsForPathname } from '@/lib/realtimeTopics';
+import { contestNotificationEvent } from '@/lib/contests';
 import {
   identifyAnalyticsUser,
   initAnalytics,
@@ -402,6 +403,16 @@ export const NotificationProvider: React.FC<NotificationProviderProps> = ({ user
           const href = `${url.pathname}${url.search}`;
           const routeName = url.pathname.replace(/^\/+/, '').split('/')[0] || 'main';
           if (url.pathname === '/' || VALID_TABS.includes(routeName as TabId)) {
+            if (routeName === 'contests' && url.searchParams.has('id')) {
+              const opening = new CustomEvent(contestNotificationEvent, {
+                detail: url.searchParams.get('id'), cancelable: true,
+              });
+              if (!window.dispatchEvent(opening)) return;
+              if (window.location.pathname === url.pathname) {
+                if (window.location.search !== url.search) window.history.pushState(null, '', href);
+                return;
+              }
+            }
             router.push(href);
             return;
           }

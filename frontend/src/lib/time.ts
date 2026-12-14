@@ -19,6 +19,11 @@ export const parseAppDate = (value?: string | number | Date | null) => {
   return Number.isNaN(date.getTime()) ? null : date;
 };
 
+// SQLite datetime('now') and MySQL UTC_TIMESTAMP() omit the UTC suffix.
+export function parseNotificationDate(value: string) {
+  return parseAppDate(value.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/, '$1T$2Z'));
+}
+
 export const formatLocalDate = (value?: string | number | Date | null, fallback = '') => {
   const date = parseAppDate(value);
   if (!date) return fallback;

@@ -204,6 +204,31 @@ ensure_runtime_writable_dir() {
   rm -f "${probe}"
 }
 
+ensure_contest_images_dir() {
+  local target user
+  # Ask the incoming release to resolve the same storage location as the API.
+  target="$(UPLOADS_DIR="$(env_value UPLOADS_DIR public/uploads)" "${NODE_BIN}" -e '
+    const { getContestImagesDir } = require(process.argv[1]);
+    process.stdout.write(getContestImagesDir(process.cwd()));
+  ' "${RELEASE_DIR}/backend/dist/services/storagePaths.js")"
+  user="$(runtime_user)"
+  if [ -z "$target" ] || [ -L "$target" ]; then
+    echo "[deploy] invalid private contest image directory: $target"
+    exit 1
+  fi
+  if ! (umask 077; mkdir -p -- "$target"); then
+    echo "[deploy] create '$target' for $user with mode 0700 before deploying"
+    exit 1
+  fi
+  if [ "$(id -u)" -eq 0 ]; then
+    chown "$user:$(runtime_group "$user")" -- "$target"
+  fi
+  if [ "$(stat -c '%U' -- "$target")" != "$user" ] || ! chmod 00700 -- "$target"; then
+    echo "[deploy] private contest image directory must be owned by $user with mode 0700: $target"
+    exit 1
+  fi
+}
+
 read_env_value() {
   local key="$1"
   local result=""
@@ -493,8 +518,7 @@ for writable in package.json pnpm-workspace.yaml backend/package.json ecosystem.
 done
 ensure_runtime_writable_dir "backups"
 ensure_runtime_writable_dir "public/uploads"
-contest_uploads="$(env_value UPLOADS_DIR public/uploads)"
-ensure_runtime_writable_dir "${contest_uploads%/}-contest-private"
+ensure_contest_images_dir
 
 if [ "${SKIP_DB_BACKUP:-false}" != "true" ] && command -v mysqldump >/dev/null 2>&1; then
   if [ -n "${DB_HOST_VALUE}" ] && [ -n "${DB_USER_VALUE}" ] && [ -n "${DB_NAME_VALUE}" ]; then

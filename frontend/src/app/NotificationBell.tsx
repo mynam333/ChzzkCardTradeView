@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bell, CheckCheck, Trash2 } from 'lucide-react';
 import { useApp, useNotifications } from './AppContext';
-import { parseAppDate } from '@/lib/time';
+import { parseNotificationDate } from '@/lib/time';
 
 export const NotificationBell: React.FC<{ className?: string; align?: 'left' | 'right' }> = ({ className, align = 'right' }) => {
   const { user } = useApp();
@@ -50,7 +50,7 @@ export const NotificationBell: React.FC<{ className?: string; align?: 'left' | '
 
   const formatTime = (iso?: string) => {
     if (!iso) return '';
-    const d = parseAppDate(iso);
+    const d = parseNotificationDate(iso);
     if (!d) return '';
     const diff = Date.now() - d.getTime();
     const m = Math.floor(diff / 60000);
@@ -103,7 +103,7 @@ export const NotificationBell: React.FC<{ className?: string; align?: 'left' | '
                     </span>
                     <span className="cute-number-font shrink-0 text-[10px] text-muted-foreground">{formatTime(n.created_at)}</span>
                   </div>
-                  {n.body && <span className="mt-1 block break-keep text-[11px] font-semibold leading-snug text-muted-foreground">{n.body}</span>}
+                  {n.body && <span className="mt-1 block break-keep text-[11px] font-semibold leading-snug text-muted-foreground [overflow-wrap:anywhere]">{n.body}</span>}
                 </button>
                 {n.is_read && (
                   <button

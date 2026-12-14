@@ -64,6 +64,22 @@ describe('contest images', () => {
     return fetch(base + '/api/contests/' + id + '/images', { method: 'POST', body });
   }
 
+  it('keeps private files outside the public mount without abandoning older or custom storage', async () => {
+    const custom = getUploadsDir();
+    expect(getContestImagesDir()).toBe(custom + '-contest-private');
+    vi.stubEnv('UPLOADS_DIR', './public/uploads/');
+    await mkdir(getUploadsDir(root), { recursive: true });
+    const current = path.join(root, 'uploads-contest-private');
+    const legacy = path.join(root, 'public/uploads-contest-private');
+    expect(getContestImagesDir(root)).toBe(current);
+    await mkdir(legacy);
+    expect(getContestImagesDir(root)).toBe(legacy);
+    await mkdir(current);
+    expect(getContestImagesDir(root)).toBe(current);
+    vi.stubEnv('UPLOADS_DIR', 'shared/images/');
+    expect(getContestImagesDir(root)).toBe(path.join(root, 'shared/images-contest-private'));
+  });
+
   it('stores both versions privately and checks access on each request', async () => {
     const pixels = Buffer.alloc(2 * 8 * 8 * 4);
     pixels.fill(255, 0, 18);

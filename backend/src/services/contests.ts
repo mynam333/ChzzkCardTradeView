@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { contestDb, rows, write, type ContestQuery } from './contestDb';
 import { contestOwner, verifyContestStickers } from './contestImages';
+import { contestNotices, votingNotice, withContestNotifications } from './contestNotifications';
+import type { NotificationRecipient } from '../repositories/interfaces';
 import type { StickerDefinition } from './stickerPack';
 
 type Award = { name: string; seats: number; prize: string; special: boolean };
@@ -170,44 +172,50 @@ export function withdrawEntry(id: string, user: string) {
 }
 
 export function reviewEntry(id: string, input: Input) {
-  return contestDb(true, function* () {
+  return withContestNotifications(function* () {
     const c = yield* getContest(id, true);
     check(phase(c, Date.now()) === 'review', '검수 기간이 아닙니다.', 409);
     const entry = text(input.entry_id, '출품작', 36);
     check(input.status === 'approved' || input.status === 'rejected', '승인 또는 반려를 선택해야 합니다.');
     const reason = input.status === 'rejected' ? text(input.reason, '반려 사유', 300, true) : '';
-    const found = yield* rows('SELECT id FROM sticker_contest_entries WHERE id=? AND contest_id=?', entry, id);
-    check(found.length, '출품작을 찾을 수 없습니다.', 404);
+    const [found] = yield* rows<EntryRow>('SELECT user_id,name,status,reason FROM sticker_contest_entries WHERE id=? AND contest_id=?', entry, id);
+    check(found, '출품작을 찾을 수 없습니다.', 404);
+    if (found.status === input.status && found.reason === reason) return [];
     yield* write('UPDATE sticker_contest_entries SET status=?,reason=? WHERE id=? AND contest_id=?', input.status, reason, entry, id);
-    return { ok: true };
+    const approved = input.status === 'approved';
+    const decision = approved ? '승인' : '반려';
+    const body = `「${c.title}」에 제출하신 ‘${found.name}’ 스티커 팩이 ${decision}되었습니다.`
+      + (reason ? ` 반려 사유는 다음과 같습니다. ${reason}` : '');
+    return yield* contestNotices(id, 'review', `공모전 출품작 ${decision}`, [{ user_id: found.user_id, body }]);
   });
 }
 
 export function scheduleVoting(id: string, input: Input) {
-  return contestDb(true, function* () {
+  return withContestNotifications(function* () {
     const c = yield* getContest(id, true);
     const now = Date.now();
     check(phase(c, now) === 'review', '검수 단계에서만 투표를 설정할 수 있습니다.', 409);
     const start = timestamp(input.vote_start);
     const end = timestamp(input.vote_end);
     check(start >= now && start < end, '투표는 현재 이후에 시작하고 시작 시각보다 늦게 종료되어야 합니다.');
-    const counts = yield* rows<{status: string; n: number}>('SELECT status, COUNT(*) AS n FROM sticker_contest_entries WHERE contest_id=? GROUP BY status', id);
-    const approved = counts.find(r => r.status === 'approved');
-    check(approved && !counts.some(r => r.status === 'pending'), '모든 출품작을 검수하고 한 작품 이상 승인해야 합니다.', 409);
-    const limit = integer(input.vote_limit, Number(approved.n), '투표권 수');
+    const entries = yield* rows<EntryRow>("SELECT status,user_id FROM sticker_contest_entries WHERE contest_id=? AND status<>'rejected'", id);
+    check(entries.length && entries.every(r => r.status === 'approved'), '모든 출품작을 검수하고 한 작품 이상 승인해야 합니다.', 409);
+    const limit = integer(input.vote_limit, entries.length, '투표권 수');
     yield* write('UPDATE sticker_contests SET vote_start=?,vote_end=?,vote_limit=? WHERE id=?', start, end, limit, id);
-    return { ok: true };
+    const body = votingNotice(c.title, start, end, limit);
+    return yield* contestNotices(id, 'schedule', '공모전 투표 일정 확정', entries.map(({ user_id }) => ({ user_id, body })));
   });
 }
 
 export function publishWinners(id: string, input: Input) {
-  return contestDb(true, function* () {
+  return withContestNotifications(function* () {
     const c = yield* getContest(id, true);
     check(phase(c, Date.now()) === 'tally', '집계 중에만 수상작을 발표할 수 있습니다.', 409);
     const awards: Award[] = JSON.parse(c.awards_json);
     const selected = awards.map(() => new Set<string>());
     check(Array.isArray(input.winners) && input.winners.length > 0, '수상작을 선택해야 합니다.');
-    const eligible = new Set((yield* rows<EntryRow>("SELECT id FROM sticker_contest_entries WHERE contest_id=? AND status='approved'", id)).map(e => e.id));
+    const entries = yield* rows<EntryRow>("SELECT id,user_id,name FROM sticker_contest_entries WHERE contest_id=? AND status='approved'", id);
+    const eligible = new Set(entries.map(e => e.id));
     const winners: Winner[] = input.winners.map(w => {
       const index = integer(w?.award_index, awards.length - 1, '시상 항목', 0);
       const entry = text(w?.entry_id, '수상작', 36);
@@ -217,7 +225,19 @@ export function publishWinners(id: string, input: Input) {
       return { award_index: index, entry_id: entry };
     });
     yield* write('UPDATE sticker_contests SET winners_json=?,published_at=? WHERE id=?', JSON.stringify(winners), Date.now(), id);
-    return { ok: true };
+    const recipients: NotificationRecipient[] = [];
+    const others: NotificationRecipient[] = [];
+    for (const entry of entries) {
+      const prizes = awards.filter((_, i) => selected[i].has(entry.id)).map(a => `${a.name}(${a.prize})`);
+      if (prizes.length) {
+        recipients.push({ user_id: entry.user_id,
+          body: `「${c.title}」에서 ‘${entry.name}’ 스티커 팩이 수상작으로 선정되었습니다. ${prizes.join(' · ')}` });
+      } else {
+        others.push({ user_id: entry.user_id, body: `「${c.title}」 수상작이 공개되었습니다. 참여해 주셔서 감사합니다.` });
+      }
+    }
+    const notices = yield* contestNotices(id, 'result', '공모전 수상을 축하합니다!', recipients);
+    return notices.concat(yield* contestNotices(id, 'result', '공모전 결과 발표', others));
   });
 }
 

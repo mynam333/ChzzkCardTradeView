@@ -18,6 +18,14 @@ export type Contest = ContestSettings & {
   vote_limit: number | null;
   published_at: number | null;
 };
+
+export const contestNotificationEvent = 'chikapo:contest-notification';
+
+export function selectContest(items: readonly Pick<Contest, 'id' | 'phase'>[], requested: string | null) {
+  if (requested !== null) return items.find(c => c.id === requested)?.id;
+  return (items.find(c => c.phase === 'voting' || c.phase === 'submission') ?? items[0])?.id;
+}
+
 export type ContestEntry = {
   id: string;
   name: string;
