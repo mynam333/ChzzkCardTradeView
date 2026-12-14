@@ -1,4 +1,4 @@
-import type { StickerDefinition } from './stickers';
+import type { StickerImage } from './stickers';
 
 export type ContestPhase = 'upcoming' | 'submission' | 'review' | 'scheduled' | 'voting' | 'tally' | 'published';
 export type ContestAward = { name: string; seats: number; prize: string; special: boolean };
@@ -31,7 +31,7 @@ export type ContestEntry = {
   name: string;
   description: string;
   author: string;
-  stickers: StickerDefinition[];
+  stickers: StickerImage[];
 };
 export type MyEntry = ContestEntry & {
   status: 'pending' | 'approved' | 'rejected';

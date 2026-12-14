@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
 import { Award, Bookmark, Check, ChevronLeft, ChevronRight, Clock3, Search, SmilePlus, Trophy, Vote, X } from 'lucide-react';
 import type { ContestDetail, ContestPhase, ContestRank, PublicEntry } from '@/lib/contests';
-import { STICKER_EFFECTS } from '@/lib/stickers';
 import { StickerArt } from './StickerArt';
 import { contestRequest } from './contestRequest';
 import styles from './ContestTab.module.css';
@@ -262,7 +261,7 @@ function PackDetail({ entry, onClose, children }: { entry: PublicEntry; onClose:
           {stickers.length > 1 && <button aria-label="다음 스티커" className={styles.iconButton} onClick={() => change(1)}><ChevronRight /></button>}
         </div>
         <div className="text-center text-sm font-black wrap-anywhere">{sticker.name}
-          <span className="ml-2 text-xs text-muted-foreground">{STICKER_EFFECTS[sticker.effect]} · {index + 1} / {stickers.length}</span>
+          {stickers.length > 1 && <span className="ml-2 text-xs text-muted-foreground">{index + 1} / {stickers.length}</span>}
         </div>
         {stickers.length > 1 && <div className={styles.strip}>
           {stickers.map((s, i) => (

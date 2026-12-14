@@ -60,7 +60,7 @@ describe('스티커 공모전', () => {
     if (!saved) throw new Error('Could not store the test image');
     return {
       name: user + ' 팩', description: '첫 작품', owns_rights: true, agrees_to_use: true,
-      stickers: [{ id: 'moon', name: '달', effect: 'plain', image_url: saved.image_url }]
+      stickers: [{ id: 'moon', name: '달', image_url: saved.image_url }]
     };
   }
 
@@ -147,6 +147,27 @@ describe('스티커 공모전', () => {
     db.exec('DROP TRIGGER fail_notice');
     await publishWinners(id, { winners });
     expect(notices('result').map(n => n.user_id)).toEqual(artists);
+  });
+
+  it('discards effects on submit and edit, and omits legacy effects from every contest view', async () => {
+    now = opens;
+    const pack = await draft('alice');
+    const stored = () => (db.prepare('SELECT stickers_json FROM sticker_contest_entries').get() as { stickers_json: string }).stickers_json;
+    for (const effect of ['hologram', 'frost']) {
+      await submitEntry(id, 'alice', { ...pack, stickers: [{ ...pack.stickers[0], effect }] });
+      expect(JSON.parse(stored())).toEqual(pack.stickers);
+    }
+    const legacy = JSON.stringify([{ ...pack.stickers[0], effect: 'neon' }]);
+    db.prepare('UPDATE sticker_contest_entries SET stickers_json=?').run(legacy);
+    expect((await publicContestDetail(id, 'alice')).mine?.stickers).toEqual(pack.stickers);
+    const [entry] = (await adminContestDetail(id)).entries;
+    expect(entry.stickers).toEqual(pack.stickers);
+    now = closes;
+    await reviewEntry(id, { entry_id: entry.id, status: 'approved' });
+    await scheduleVoting(id, { ...schedule, vote_limit: 1 });
+    now = voteStart;
+    expect((await publicContestDetail(id, 'bob')).entries[0].stickers).toEqual(pack.stickers);
+    expect(stored()).toBe(legacy);
   });
 
   it('requires both consents and enforces the current contest limit on submission and replacement', async () => {

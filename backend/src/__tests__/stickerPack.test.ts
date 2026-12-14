@@ -16,7 +16,7 @@ describe('sticker sheets', () => {
     const stickers = STICKER_EFFECTS.map(effect => ({ ...design, id: effect, effect, animated: true }));
     expect(parseStickerPack(JSON.stringify({ stickers }))).toEqual(stickers);
     for (const invalid of [[design, design], [{ ...design, image_url: 'https://outside.example/file' }],
-      [{ ...design, effect: 'other' }], [{ ...design, id: 'x/y' }], [{ ...design, name: '  ' }],
+      [{ ...design, effect: undefined }], [{ ...design, effect: 'other' }], [{ ...design, id: 'x/y' }], [{ ...design, name: '  ' }],
       Array.from({ length: 25 }, (_, i) => ({ ...design, id: String(i) }))]) {
       expect(parseStickerPack({ stickers: invalid })).toEqual([]);
     }

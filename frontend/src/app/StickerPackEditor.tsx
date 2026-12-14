@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import { ImagePlus, LoaderCircle, Trash2, Upload } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { STICKER_EFFECTS, type StickerDefinition, type StickerEffect } from '@/lib/stickers';
+import { STICKER_EFFECTS, type StickerDefinition, type StickerEffect, type StickerImage } from '@/lib/stickers';
 import { StickerArt } from './StickerArt';
 
 const PACK_LIMIT = 24;
 const imageTypes = ['image/png', 'image/webp', 'image/jpeg', 'image/gif'];
 
-export function stickerPackError(stickers: StickerDefinition[], limit = PACK_LIMIT) {
+export function stickerPackError(stickers: StickerImage[], limit = PACK_LIMIT) {
   if (!stickers.length) return '스티커가 한 종류 이상 필요합니다.';
   if (stickers.length > limit) return `한 팩에는 ${limit}종까지 담을 수 있습니다.`;
   for (const [index, sticker] of stickers.entries()) {
@@ -28,18 +28,23 @@ async function uploadSticker(file: File, path = '/admin/shop/sticker-image') {
   return { image_url: String(data.image_url), animated: data.animated === true ? true : undefined };
 }
 
-interface EditorProps {
-  stickers: StickerDefinition[];
+type EditorProps = {
   editing: boolean;
-  contest?: { limit: number; uploadPath: string };
-  onChange: (stickers: StickerDefinition[]) => void;
   setUploading: (uploading: boolean) => void;
-}
+} & (
+  | { contest: { limit: number; uploadPath: string }; stickers: StickerImage[]; onChange: (stickers: StickerImage[]) => void }
+  | { contest?: undefined; stickers: StickerDefinition[]; onChange: (stickers: StickerDefinition[]) => void }
+);
 
-export function StickerPackEditor({ stickers, editing, contest, onChange, setUploading }: EditorProps) {
+export function StickerPackEditor(props: EditorProps) {
+  const { stickers, editing, contest, setUploading } = props;
   const [error, setError] = useState('');
   const [progress, setProgress] = useState('');
   const limit = contest?.limit ?? PACK_LIMIT;
+  const onChange = (next: (StickerImage & { effect?: StickerEffect })[]) => {
+    if (props.contest) props.onChange(next);
+    else props.onChange(next.map(s => ({ ...s, effect: s.effect ?? 'plain' })));
+  };
   const update = (id: string, patch: Partial<StickerDefinition>) => {
     onChange(stickers.map(sticker => sticker.id === id ? { ...sticker, ...patch } : sticker));
   };
@@ -54,7 +59,7 @@ export function StickerPackEditor({ stickers, editing, contest, onChange, setUpl
     }
     setError('');
     setUploading(true);
-    const additions: StickerDefinition[] = [];
+    const additions: StickerImage[] = [];
     const failures: string[] = [];
     try {
       for (const [index, file] of files.entries()) {
@@ -63,7 +68,7 @@ export function StickerPackEditor({ stickers, editing, contest, onChange, setUpl
           const image = await uploadSticker(file, contest?.uploadPath);
           if (replace) update(replace, image);
           else additions.push({
-            ...image, id: crypto.randomUUID(), effect: 'plain',
+            ...image, id: crypto.randomUUID(),
             name: file.name.replace(/\.[^.]*$/, '').slice(0, 40),
           });
         } catch (cause) {
@@ -77,6 +82,14 @@ export function StickerPackEditor({ stickers, editing, contest, onChange, setUpl
       setUploading(false);
     }
   };
+
+  const replaceImage = (id: string, index: number) => (
+    <label className={`relative flex ${contest ? 'shrink-0' : 'w-full'} cursor-pointer items-center justify-center gap-1 overflow-hidden rounded-lg border border-border p-1.5 text-[10px] font-bold hover:bg-secondary focus-within:ring-2 focus-within:ring-primary`}>
+      <Upload className="size-3" /> 교체
+      <input className="absolute inset-0 w-full cursor-pointer opacity-0" type="file" accept={imageTypes.join(',')}
+        aria-label={`${index + 1}번째 스티커 이미지 교체`} onChange={event => void upload(event.currentTarget, id)} />
+    </label>
+  );
 
   return (
     <fieldset className="min-w-0 space-y-3 rounded-2xl border border-border bg-secondary/20 p-3" disabled={!!progress}>
@@ -93,22 +106,19 @@ export function StickerPackEditor({ stickers, editing, contest, onChange, setUpl
         움직이는 GIF와 WebP는 최대 180프레임, 원본 전체 5천만 픽셀까지 등록할 수 있습니다.
       </p>
       {stickers.map((sticker, index) => (
-        <div key={sticker.id} className="flex items-start gap-2 rounded-xl border border-border bg-card p-2 sm:gap-3 sm:p-3">
-          <div className="flex w-14 shrink-0 flex-col items-center gap-1.5 sm:w-20">
+        <div key={sticker.id} className={`flex ${contest ? 'items-center' : 'items-start'} gap-2 rounded-xl border border-border bg-card p-2 sm:gap-3 sm:p-3`}>
+          <div className={contest ? 'w-12 shrink-0 sm:w-16' : 'flex w-14 shrink-0 flex-col items-center gap-1.5 sm:w-20'}>
             <div className="aspect-square w-full rounded-xl bg-secondary/65 p-1.5">
               <StickerArt sticker={sticker} animated />
             </div>
-            <label className="relative flex w-full cursor-pointer items-center justify-center gap-1 overflow-hidden rounded-lg border border-border p-1.5 text-[10px] font-bold hover:bg-secondary focus-within:ring-2 focus-within:ring-primary">
-              <Upload className="size-3" /> 교체
-              <input className="absolute inset-0 w-full cursor-pointer opacity-0" type="file" accept={imageTypes.join(',')}
-                aria-label={`${index + 1}번째 스티커 이미지 교체`} onChange={event => void upload(event.currentTarget, sticker.id)} />
-            </label>
+            {!contest && replaceImage(sticker.id, index)}
           </div>
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex items-center gap-1">
               <input value={sticker.name} onChange={event => update(sticker.id, { name: event.target.value })}
                 maxLength={40} aria-label={`${index + 1}번째 스티커 이름`} placeholder="스티커 이름"
                 className="min-w-0 flex-1 rounded-lg border border-border bg-secondary/30 px-2 py-2 text-xs font-bold" />
+              {contest && replaceImage(sticker.id, index)}
               {!editing && (
                 <button type="button" aria-label={`${index + 1}번째 스티커 삭제`}
                   onClick={() => onChange(stickers.filter(entry => entry.id !== sticker.id))}
@@ -117,13 +127,13 @@ export function StickerPackEditor({ stickers, editing, contest, onChange, setUpl
                 </button>
               )}
             </div>
-            <label className="flex items-center gap-2 text-[11px] font-bold">
+            {!contest && <label className="flex items-center gap-2 text-[11px] font-bold">
               효과
-              <select value={sticker.effect} onChange={event => update(sticker.id, { effect: event.target.value as StickerEffect })}
+              <select value={props.stickers[index].effect} onChange={event => update(sticker.id, { effect: event.target.value as StickerEffect })}
                 aria-label={`${index + 1}번째 스티커 효과`} className="min-w-0 flex-1 rounded-lg border border-border bg-secondary/30 px-2 py-2 text-xs">
                 {Object.entries(STICKER_EFFECTS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
-            </label>
+            </label>}
           </div>
         </div>
       ))}

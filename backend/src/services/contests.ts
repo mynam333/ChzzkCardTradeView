@@ -3,7 +3,7 @@ import { contestDb, rows, write, type ContestQuery } from './contestDb';
 import { contestOwner, verifyContestStickers } from './contestImages';
 import { contestNotices, votingNotice, withContestNotifications } from './contestNotifications';
 import type { NotificationRecipient } from '../repositories/interfaces';
-import type { StickerDefinition } from './stickerPack';
+import { stickerImage, type StickerImage } from './stickerPack';
 
 type Award = { name: string; seats: number; prize: string; special: boolean };
 type Winner = { award_index: number; entry_id: string };
@@ -116,7 +116,7 @@ export function contestUploadLimit(id: string) {
 export function submittedContestImages(id: string, owner: string) {
   return contestDb(false, function* () {
     const [entry] = yield* rows<EntryRow>('SELECT stickers_json FROM sticker_contest_entries WHERE contest_id=? AND owner_key=?', id, owner);
-    return entry ? (JSON.parse(entry.stickers_json) as StickerDefinition[]).map(s => s.image_url) : [];
+    return entry ? (JSON.parse(entry.stickers_json) as StickerImage[]).map(s => s.image_url) : [];
   });
 }
 export async function canReadContestImage(id: string, owner: string, file: string, userId: string, admin: boolean) {
@@ -131,7 +131,7 @@ export async function canReadContestImage(id: string, owner: string, file: strin
       if (row.status !== 'approved' || !row.vote_start || Date.now() < row.vote_start) return false;
       if (row.published_at && !winnersOf(row).some(w => w.entry_id === row.entry_id)) return false;
     }
-    return (JSON.parse(row.stickers_json) as StickerDefinition[]).some(s =>
+    return (JSON.parse(row.stickers_json) as StickerImage[]).some(s =>
       s.image_url.endsWith('/' + file) || (s.animated && s.image_url.replace(/\.webp$/, '-still.webp').endsWith('/' + file)));
   });
 }
@@ -328,7 +328,8 @@ const entrySelect = `SELECT e.*, u.username AS author FROM sticker_contest_entri
   LEFT JOIN users u ON u.id=e.user_id WHERE e.contest_id=?`;
 function pack(e: EntryRow) {
   return { id: e.id, name: e.name, description: e.description, author: e.author || '탈퇴한 사용자',
-    stickers: JSON.parse(e.stickers_json) as StickerDefinition[] };
+    // Older entries may have been saved with a shop effect.
+    stickers: (JSON.parse(e.stickers_json) as StickerImage[]).map(stickerImage) };
 }
 function privatePack(e: EntryRow) {
   return { ...pack(e), status: e.status, reason: e.reason };

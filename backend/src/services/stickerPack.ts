@@ -3,11 +3,14 @@ export const STICKER_EFFECTS = [
   'neon', 'frost', 'confetti', 'aurora', 'glint', 'glow'
 ] as const;
 
-export type StickerDefinition = {
+export type StickerImage = {
   id: string;
   name: string;
   image_url: string;
   animated?: boolean;
+};
+
+export type StickerDefinition = StickerImage & {
   effect: typeof STICKER_EFFECTS[number];
 };
 
@@ -23,20 +26,26 @@ export function parseStickerPack(style: unknown): StickerDefinition[] {
     try { parsed = JSON.parse(style); } catch { return []; }
   }
   if (!parsed || typeof parsed !== 'object' || !('stickers' in parsed)) return [];
-  return parseStickerRows(parsed.stickers, validImageUrl);
+  const rows = parsed.stickers;
+  const images = parseStickerRows(rows, validImageUrl);
+  if (!images.length || !Array.isArray(rows) || !rows.every(row => STICKER_EFFECTS.includes(row.effect))) return [];
+  return images.map((image, i) => ({ ...image, effect: rows[i].effect }));
 }
 
-export function parseStickerRows(rows: unknown, acceptsImage: (url: unknown) => boolean): StickerDefinition[] {
+export function stickerImage({ id, name, image_url, animated }: StickerImage): StickerImage {
+  return { id, name: name.trim(), image_url, ...(animated === true ? { animated: true } : {}) };
+}
+
+export function parseStickerRows(rows: unknown, acceptsImage: (url: unknown) => boolean): StickerImage[] {
   if (!Array.isArray(rows) || rows.length < 1 || rows.length > 24) return [];
   const ids = new Set<string>();
-  const result: StickerDefinition[] = [];
+  const result: StickerImage[] = [];
   for (const row of rows) {
     if (typeof row?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(row.id) || ids.has(row.id)) return [];
     if (typeof row.name !== 'string' || !row.name.trim() || row.name.length > 40) return [];
-    if (!acceptsImage(row.image_url) || !STICKER_EFFECTS.includes(row.effect)) return [];
+    if (!acceptsImage(row.image_url)) return [];
     ids.add(row.id);
-    result.push({ id: row.id, name: row.name.trim(), image_url: row.image_url, effect: row.effect,
-      ...(row.animated === true ? { animated: true } : {}) });
+    result.push(stickerImage(row));
   }
   return result;
 }

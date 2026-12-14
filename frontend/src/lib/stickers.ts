@@ -14,13 +14,13 @@ export const STICKER_EFFECTS = {
 } as const;
 
 export type StickerEffect = keyof typeof STICKER_EFFECTS;
-export type StickerDefinition = {
+export type StickerImage = {
   id: string;
   name: string;
   image_url: string;
   animated?: boolean;
-  effect: StickerEffect;
 };
+export type StickerDefinition = StickerImage & { effect: StickerEffect };
 export type StickerPack = {
   item_id: number;
   name: string;

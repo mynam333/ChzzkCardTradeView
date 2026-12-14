@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { ShoppingBag, X } from 'lucide-react';
-import { parseStickerPack, STICKER_EFFECTS, type StickerDefinition } from '@/lib/stickers';
+import { parseStickerPack, STICKER_EFFECTS, type StickerDefinition, type StickerImage } from '@/lib/stickers';
 import type { ShopItem } from '@/lib/types';
 import { StickerArt } from './StickerArt';
 
@@ -20,16 +20,16 @@ export function PackThumbnail({ stickers }: { stickers: StickerDefinition[] }) {
   );
 }
 
-export function StickerSheet({ stickers }: { stickers: StickerDefinition[] }) {
+export function StickerSheet({ stickers }: { stickers: (StickerImage | StickerDefinition)[] }) {
   return (
     <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(4.5rem,100%),1fr))] gap-x-2 gap-y-4 rounded-2xl border border-dashed border-primary/30 bg-gradient-to-br from-secondary/70 via-primary/5 to-secondary/70 p-3">
       {stickers.map(sticker => (
         <li key={sticker.id} className="min-w-0 text-center">
           <div className="mx-auto aspect-square w-full max-w-24 p-1"><StickerArt sticker={sticker} animated /></div>
           <div className="mt-1 break-words text-xs font-bold">{sticker.name}</div>
-          <div className="mt-0.5 text-[10px] text-muted-foreground">
-            {sticker.animated && '움짤 · '}{STICKER_EFFECTS[sticker.effect]}
-          </div>
+          {(sticker.animated || 'effect' in sticker) && <div className="mt-0.5 text-[10px] text-muted-foreground">
+            {[sticker.animated && '움짤', 'effect' in sticker && STICKER_EFFECTS[sticker.effect]].filter(Boolean).join(' · ')}
+          </div>}
         </li>
       ))}
     </ul>

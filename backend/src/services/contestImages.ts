@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readdir, rm, rmdir, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getContestImagesDir } from './storagePaths';
-import { parseStickerRows, type StickerDefinition } from './stickerPack';
+import { parseStickerRows, type StickerImage } from './stickerPack';
 
 const contestIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const ownerPattern = /^[a-f0-9]{64}$/;
@@ -47,7 +47,7 @@ async function withAlbumLock<T>(directory: string, action: () => Promise<T>) {
   finally { await rmdir(lock); }
 }
 
-export async function verifyContestStickers(contestId: string, userId: string, stickers: unknown): Promise<StickerDefinition[] | null> {
+export async function verifyContestStickers(contestId: string, userId: string, stickers: unknown): Promise<StickerImage[] | null> {
   if (!contestIdPattern.test(contestId)) return null;
   const owner = contestOwner(contestId, userId);
   const base = imageBase(contestId, owner);

@@ -101,8 +101,10 @@ describe('contest images', () => {
     expect(still.status).toBe(200);
     expect(still.headers.get('Cache-Control')).toContain('private');
     expect(still.headers.get('Content-Type')).toBe('image/webp');
-    const input = [{ id: 'moon', name: '달', effect: 'hologram', image_url }];
+    const input = [{ id: 'moon', name: '달', image_url }];
     expect(await verifyContestStickers(id, 'alice', input)).toEqual([{ ...input[0], animated: true }]);
+    expect(await verifyContestStickers(id, 'alice', [{ ...input[0], effect: 'hologram' }]))
+      .toEqual([{ ...input[0], animated: true }]);
     expect(await verifyContestStickers(id, 'bob', input)).toBeNull();
     expect(await verifyContestStickers(id, 'alice', [{ ...input[0], image_url: preview }])).toBeNull();
     expect(await verifyContestStickers(id, 'alice', [...input, ...input])).toBeNull();
@@ -132,7 +134,7 @@ describe('contest images', () => {
     expect((await upload(invalid)).status).toBe(400);
     expect((await upload(invalid, true)).status).toBe(400);
     expect((await upload(Buffer.alloc(5242881))).status).toBe(400);
-    const sticker = { id: 'new', name: '달', effect: 'plain' };
+    const sticker = { id: 'new', name: '달' };
     for (const image_url of ['/uploads/stickers/', '/api/contests/' + id + '/images/' + owner + '/']) {
       expect(await verifyContestStickers(id, 'alice', [{ ...sticker, image_url: image_url + 'a'.repeat(64) + '.webp' }])).toBeNull();
     }
@@ -158,7 +160,7 @@ describe('contest images', () => {
     expect(files).not.toContain(path.basename(originals[1]).replace('.webp', '-still.webp'));
     expect(files).toHaveLength(6);
     const [first] = (await verifyContestStickers(id, 'alice', [
-      { id: 'star', name: '별', image_url: submitted[0], effect: 'plain', animated: true }
+      { id: 'star', name: '별', image_url: submitted[0], animated: true }
     ]))!;
     expect(first.animated).toBeUndefined();
   });

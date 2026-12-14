@@ -14,7 +14,7 @@ import aurora from './sticker-effects/aurora.module.css';
 import glint from './sticker-effects/glint.module.css';
 import glow from './sticker-effects/glow.module.css';
 
-type Design = Pick<StickerDefinition, 'name' | 'image_url' | 'effect' | 'animated'> & Partial<Pick<PlacedSticker, 'copy_no' | 'rotation'>>;
+type Design = Pick<StickerDefinition, 'name' | 'image_url' | 'animated'> & Partial<Pick<PlacedSticker, 'effect' | 'copy_no' | 'rotation'>>;
 const assetHost = API_BASE_URL.replace(/\/api\/?$/, '');
 const finishes: Record<StickerEffect, string> = {
   plain: '',
@@ -33,8 +33,16 @@ const finishes: Record<StickerEffect, string> = {
 
 type ArtProps = { sticker: Design; animated?: boolean };
 
-// Cross-origin CSS masks omit session cookies. Fetch protected entries once
-// near the viewport and share the local URL between the picture and its masks.
+function StickerPicture({ src, name, still, eager }: { src: string; name: string; still?: string; eager: boolean }) {
+  return (
+    <picture>
+      {still && <source media="(prefers-reduced-motion: reduce)" srcSet={still} />}
+      <img src={src} alt={name} draggable={false} loading={eager ? 'eager' : 'lazy'} decoding="async" />
+    </picture>
+  );
+}
+
+// Fetch protected entries with the user's session only near the viewport.
 function ContestArt({ sticker, animated = false }: ArtProps) {
   const frame = useRef<HTMLSpanElement>(null);
   const [image, setImage] = useState<{ src: string; url: string }>();
@@ -78,7 +86,7 @@ function ContestArt({ sticker, animated = false }: ArtProps) {
   }, [src]);
   return <span ref={frame} className={styles.art}>
     {image?.src === src
-      ? <Artwork sticker={sticker} animated={animated} local={image.url} />
+      ? <StickerPicture src={image.url} name={sticker.name} eager={animated} />
       : failed && <span role="img" aria-label="이미지를 불러오지 못했습니다.">—</span>}
   </span>;
 }
@@ -87,11 +95,11 @@ export const StickerArt = memo(function StickerArt(props: ArtProps) {
   return props.sticker.image_url.startsWith('/api/contests/') ? <ContestArt {...props} /> : <Artwork {...props} />;
 });
 
-function Artwork({ sticker, animated = false, local }: ArtProps & { local?: string }) {
+function Artwork({ sticker, animated = false }: ArtProps) {
   const full = assetHost + sticker.image_url;
-  const still = local ?? (sticker.animated ? full.replace(/\.webp$/, '-still.webp') : full);
-  const src = local ?? (animated ? full : still);
-  const finish = finishes[sticker.effect];
+  const still = sticker.animated ? full.replace(/\.webp$/, '-still.webp') : full;
+  const src = animated ? full : still;
+  const finish = finishes[sticker.effect ?? 'plain'];
   const radians = (sticker.rotation ?? 0) * Math.PI / 180;
   // Keep repeat copies out of sync without restarting motion during a drag.
   const seed = (sticker.name.charCodeAt(0) || 0) + (sticker.copy_no ?? 1) * 7;
@@ -105,10 +113,7 @@ function Artwork({ sticker, animated = false, local }: ArtProps & { local?: stri
         '--facing-x': Math.cos(radians),
         '--facing-y': Math.sin(radians)
       } as CSSProperties}>
-      <picture>
-        {!local && animated && sticker.animated && <source media="(prefers-reduced-motion: reduce)" srcSet={still} />}
-        <img src={src} alt={sticker.name} draggable={false} loading={animated ? 'eager' : 'lazy'} decoding="async" />
-      </picture>
+      <StickerPicture src={src} name={sticker.name} still={animated && sticker.animated ? still : undefined} eager={animated} />
       {finish && <>
         <span data-coat="ink" aria-hidden="true" />
         <span data-coat="light" aria-hidden="true" />

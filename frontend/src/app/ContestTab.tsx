@@ -4,7 +4,6 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Award, CalendarDays, CircleCheck, LoaderCircle, RefreshCw, ShieldCheck, Sticker, Trophy } from 'lucide-react';
 import { contestNotificationEvent, selectContest, type Contest, type ContestDetail, type ContestPhase, type MyEntry } from '@/lib/contests';
-import type { StickerDefinition } from '@/lib/stickers';
 import { useApp } from './AppContext';
 import { StickerPackEditor, stickerPackError } from './StickerPackEditor';
 import { ContestGallery, type Participation } from './ContestGallery';
@@ -299,7 +298,7 @@ function EntryForm({ contest, mine, pending, uploading, setUploading, setDirty, 
 }) {
   const [name, setName] = useState(mine?.name ?? '');
   const [description, setDescription] = useState(mine?.description ?? '');
-  const [stickers, setStickers] = useState<StickerDefinition[]>(mine?.stickers ?? []);
+  const [stickers, setStickers] = useState<MyEntry['stickers']>(mine?.stickers ?? []);
   const [message, setMessage] = useState('');
   const [rights, setRights] = useState(false);
   const [usage, setUsage] = useState(false);
@@ -313,7 +312,11 @@ function EntryForm({ contest, mine, pending, uploading, setUploading, setDirty, 
     if (!rights || !usage || uploading || pending) return;
     const failure = !name.trim() ? '스티커 팩 이름이 필요합니다.' : stickerPackError(stickers, contest.pack_limit);
     setMessage(failure ?? '');
-    if (!failure) onSave({ name: name.trim(), description: description.trim(), stickers, owns_rights: true, agrees_to_use: true });
+    if (!failure) onSave({
+      name: name.trim(), description: description.trim(),
+      stickers: stickers.map(({ id, name, image_url }) => ({ id, name, image_url })),
+      owns_rights: true, agrees_to_use: true
+    });
   };
 
   return (
@@ -331,7 +334,7 @@ function EntryForm({ contest, mine, pending, uploading, setUploading, setDirty, 
         <textarea rows={3} value={description} maxLength={500} placeholder="작품 설명 (선택)" onChange={e => { changed(); setDescription(e.target.value); }} />
       </label>
       <StickerPackEditor stickers={stickers} editing={false} contest={{ limit: contest.pack_limit, uploadPath: '/contests/' + contest.id + '/images' }}
-        onChange={next => { changed(); setStickers(next); }} setUploading={setUploading} />
+        onChange={(next: MyEntry['stickers']) => { changed(); setStickers(next); }} setUploading={setUploading} />
       <fieldset className={styles.agreements} disabled={uploading}>
         <legend>권리 확인 및 이용 동의 (필수)</legend>
         <label><input type="checkbox" required checked={rights} onChange={e => setRights(e.target.checked)} />
