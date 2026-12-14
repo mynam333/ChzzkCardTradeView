@@ -1,0 +1,61 @@
+/* A clear laminate. The reflected panel bows over the print, then catches
+   the rolled edge slightly later as it leaves the sheet. */
+.finish [data-coat="ink"] {
+  background:
+    radial-gradient(ellipse 58% 63% at 19% 4%, #effdff64, #d6f8ff25 65%, #fff3 73%, transparent 74%),
+    radial-gradient(ellipse 70% 55% at 44% 36%, transparent 58%, #4688bd20 88%, #263b7954),
+    linear-gradient(136deg, #d6f8ff29, transparent 44%, #949bea16 73%, transparent);
+}
+
+.finish [data-coat="light"]::before {
+  content: "";
+  position: absolute;
+  inset: -25% -40%;
+  background: radial-gradient(ellipse 65% 104% at -13% 37%,
+    transparent 73%, #3178af20 81%, #beeaff23 83%,
+    #edfaff70 88%, #ffffff96 91%, #e4fcff4d 91.7%,
+    transparent 92.4% 94.3%, #fffd 94.9%, #fffa 95.5%,
+    #b3e9ff30 96.2%, transparent 103%);
+  transform: translateX(-7%) rotate(19deg);
+}
+
+@supports (mask-composite: subtract) {
+  .finish [data-coat="edge"] {
+    /* Inset from each cut, including interior openings in the artwork. */
+    mask-image: var(--cut), var(--cut), var(--cut), var(--cut), var(--cut);
+    mask-size: contain;
+    mask-repeat: no-repeat;
+    mask-position: center, calc(50% - 1.5px) center, calc(50% + 1.5px) center,
+      center calc(50% - 1.5px), center calc(50% + 1.5px);
+    mask-composite: subtract, intersect, intersect, intersect;
+    background: linear-gradient(140deg, #fff9, #dbeaff3b 28%, #153e6d40 56%, #a0e7ffa6);
+  }
+
+  .finish [data-coat="edge"]::before {
+    content: "";
+    position: absolute;
+    inset: 0 -32%;
+    background: linear-gradient(112deg, transparent 37%, #cefdff9c 45%, #fff 49% 51%,
+      #daf7ff7a 54%, transparent 65%);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .finish[data-animated="true"] [data-coat="light"]::before {
+    animation: reflection 5.6s cubic-bezier(.34,.15,.46,.96) var(--phase) infinite;
+  }
+
+  .finish[data-animated="true"] [data-coat="edge"]::before {
+    animation: rim 5.6s ease-in-out var(--phase) infinite;
+  }
+}
+
+@keyframes reflection {
+  0% { transform: translateX(-48%) rotate(14deg); }
+  71%, 100% { transform: translateX(56%) rotate(26deg); }
+}
+
+@keyframes rim {
+  0%, 11% { transform: translateX(-62%); }
+  93%, 100% { transform: translateX(62%); }
+}

@@ -1,0 +1,94 @@
+/* Three depths of a domed resin print: nacre, reflected light and a rolled lip. */
+.finish [data-coat="ink"] {
+  mix-blend-mode: multiply;
+  background:
+    radial-gradient(ellipse 52% 48% at 48% 46%, transparent 42%, #ff98df73 66%, #a76fe76c 84%, #80b5d548 100%),
+    linear-gradient(145deg, #ffdda175, #ffc0dc6b 25%, transparent 47%, #68e3db59 72%, #aca3eb95 87%);
+}
+
+.finish [data-coat="ink"]::before {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  background:
+    radial-gradient(ellipse 62% 49% at 64% 35%,
+      transparent 52%, #ffa3cd57 67%, #ffe6bb66 72%, #6aeacb5c 80%,
+      #a098ff6e 89%, #ffb4cb52 98%, transparent 116%);
+  transform-origin: 68% 31%;
+  rotate: calc(var(--tilt-x, 0) * 12deg);
+}
+
+.finish [data-coat="light"] {
+  background:
+    radial-gradient(ellipse 54% 46% at 42% 54%, transparent 54%, #9dfff63b 70%, #ffb9eb6a 84%, transparent),
+    radial-gradient(ellipse 18% 41% at 21% 62%, #ff9ec666, #ffa3781a 60%, transparent),
+    radial-gradient(ellipse 16% 43% at 80% 46%, #88edff78, transparent),
+    radial-gradient(ellipse 46% 56% at 44% 48%, transparent 69%, #ebfaff4f 86%, transparent 99%);
+}
+
+.finish [data-coat="light"]::before,
+.finish [data-coat="light"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  translate: calc(var(--tilt-x, 0) * -4%) calc(var(--tilt-y, 0) * -3%);
+}
+
+/* A broad curved studio reflection with a narrow hot spot at the leading end. */
+.finish [data-coat="light"]::before {
+  transform-origin: 47% 54%;
+  rotate: -21deg;
+  background:
+    radial-gradient(ellipse 9% 3.2% at 37% 28.5%, white 52%, #fffd 66%, transparent 100%),
+    radial-gradient(ellipse 3.2% 2.6% at 49% 26.5%, white 45%, transparent 94%),
+    radial-gradient(ellipse 38% 23% at 47% 35%, #fff7, #fff1 65%, transparent 72%),
+    radial-gradient(ellipse 35% 21% at 47% 43%, transparent 77%, #fff7 84%, transparent 99%);
+  mask-image: linear-gradient(178deg, white 28%, transparent 46%);
+}
+
+/* Light emerging at the lower edge of the dome moves against the main lobe. */
+.finish [data-coat="light"]::after {
+  transform-origin: 51% 47%;
+  rotate: -24deg;
+  background:
+    radial-gradient(ellipse 34% 32% at 53% 49%, transparent 77%, #fff9faab 87%, transparent 94%),
+    radial-gradient(ellipse 26% 12% at 53% 77%, #56fff9d9, #bda6ff66 54%, transparent),
+    radial-gradient(ellipse 18% 5% at 52% 77%, #fff9d9df, transparent 90%);
+  mask-image: linear-gradient(160deg, transparent 57%, white 72%, transparent 87%);
+}
+
+/* A smaller, still aspect-correct copy cuts the lip from the original alpha. */
+@supports (mask-composite: subtract) {
+  .finish [data-coat="edge"] {
+    box-sizing: border-box;
+    padding: 2%;
+    mask: var(--cut) center / contain no-repeat border-box, var(--cut) center / contain no-repeat content-box;
+    mask-composite: subtract;
+    background: linear-gradient(147deg, #fff 8%, #ffddfa9c 27%, #b6baff70 51%, #cbffffda 70%, #836cb3a8 93%);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .finish[data-animated="true"] [data-coat="ink"]::before {
+    animation: nacre 10.7s ease-in-out var(--phase) infinite alternate;
+  }
+  .finish[data-animated="true"] [data-coat="light"]::before {
+    animation: dome 5.9s ease-in-out var(--phase) infinite alternate;
+  }
+  .finish[data-animated="true"] [data-coat="light"]::after {
+    animation: caustic 7.3s ease-in-out var(--phase) infinite alternate;
+  }
+}
+
+@keyframes nacre {
+  from { transform: translate(-8%, -11%) rotate(-9deg); }
+  to { transform: translate(10%, 13%) rotate(16deg); }
+}
+@keyframes dome {
+  from { transform: rotate(-14deg) scale(.91, .98); opacity: .83; }
+  to { transform: rotate(29deg) scale(1.08, .93); opacity: 1; }
+}
+@keyframes caustic {
+  from { transform: rotate(27deg) scale(.87, 1.01); opacity: .93; }
+  to { transform: rotate(-19deg) scale(1.13, .94); opacity: .58; }
+}

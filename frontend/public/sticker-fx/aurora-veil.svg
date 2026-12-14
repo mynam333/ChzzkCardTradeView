@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 150" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="sky">
+      <stop stop-color="#795cff"/>
+      <stop offset=".18" stop-color="#64eaff"/>
+      <stop offset=".31" stop-color="#65ffb0"/>
+      <stop offset=".46" stop-color="#06e2c3"/>
+      <stop offset=".59" stop-color="#5787ff"/>
+      <stop offset=".72" stop-color="#c677ff"/>
+      <stop offset=".87" stop-color="#73eeff"/>
+      <stop offset="1" stop-color="#53ffb3"/>
+    </linearGradient>
+    <pattern id="rays" width="19" height="150" patternUnits="userSpaceOnUse" patternTransform="skewX(-18)">
+      <path fill="white" d="M0 0H.5L1.5 150H0Z M8 0H8.5L9 150H8Z M13 0H15L14 150H13Z"/>
+    </pattern>
+    <path id="fold" d="M-80 64C-42 70-23 131 25 108S79 45 97 85S129 118 167 73S196 45 214 64S251 78 304 23"/>
+    <mask id="haze">
+      <g fill="none" stroke="white">
+        <use href="#fold" transform="translate(21 -62)" stroke-width="64" opacity=".055"/>
+        <use href="#fold" transform="translate(15 -44)" stroke-width="58" opacity=".1"/>
+        <use href="#fold" transform="translate(9 -28)" stroke-width="43" opacity=".18"/>
+        <use href="#fold" transform="translate(5 -15)" stroke-width="26" opacity=".34"/>
+        <use href="#fold" transform="translate(2 -6)" stroke-width="13" opacity=".54"/>
+        <use href="#fold" transform="translate(1 -2)" stroke-width="6" opacity=".76"/>
+        <use href="#fold" stroke-width="2.5"/>
+        <use href="#fold" transform="translate(-1 2)" stroke-width="8" opacity=".22"/>
+      </g>
+    </mask>
+  </defs>
+  <g mask="url(#haze)">
+    <path fill="url(#sky)" d="M0 0H240V150H0Z"/>
+    <path fill="url(#rays)" opacity=".19" d="M0 0H240V150H0Z"/>
+    <use href="#fold" fill="none" stroke="#c2fff9" stroke-width="1.3" opacity=".76"/>
+  </g>
+</svg>

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="rose" x2=".8" y2=".4"><stop stop-color="#ff447b"/><stop offset=".53" stop-color="#ff8992"/><stop offset=".55" stop-color="#ff669b"/><stop offset="1" stop-color="#e72487"/></linearGradient>
+    <linearGradient id="mint" x2=".2" y2=".9"><stop stop-color="#08baca"/><stop offset=".52" stop-color="#25eaca"/><stop offset=".54" stop-color="#72ffde"/><stop offset="1" stop-color="#19cbd7"/></linearGradient>
+    <linearGradient id="sun" x2=".7" y2=".8"><stop stop-color="#fff297"/><stop offset=".5" stop-color="#ffc117"/><stop offset="1" stop-color="#ff7137"/></linearGradient>
+    <linearGradient id="iris" x2=".8" y2=".2"><stop stop-color="#6741fc"/><stop offset=".55" stop-color="#be8bff"/><stop offset="1" stop-color="#8374fc"/></linearGradient>
+  </defs>
+  <g fill="url(#rose)">
+    <path d="m18 36 7-3 1 4-7 3zM49 30l3-6 4 3-4 6zM77 43l4-3 1 3-4 2zM96 23l6-4 3 4-6 4zM108 55l5-4 4 6-5 3zM84 97l5-6 4 3-4 6zM32 86l7 2-1 5-7-3zM13 105l4-3 4 5-5 2Z"/>
+    <circle cx="19" cy="70" r="2.4"/><circle cx="67" cy="89" r="1.6"/><circle cx="115" cy="85" r="1.6"/>
+  </g>
+  <g fill="url(#mint)">
+    <path d="M31 21l4-3 6 6-5 3zM62 35l5-5 3 3-5 5zM96 43l2-6 7 2-3 6zM108 80l5-3 4 8-5 2zM74 104l6-3 1 4-7 3zM23 94l6 5-3 4-7-4zM12 55l8-4 2 6-7 3zM38 45l4 2-1 3-4-2z"/>
+    <circle cx="49" cy="88" r="2.3"/><circle cx="100" cy="65" r="1.7"/><circle cx="55" cy="115" r="1.7"/>
+  </g>
+  <g fill="url(#sun)">
+    <path d="M21 24l6 1-1 5-6-2zM46 37l4 2-3 6-5-2zM81 33l7-3 3 6-7 2zM107 28l5 4-3 6-5-6zM104 71l4-4 4 4-4 3zM93 86l7-1 1 5-6 2zM14 81l4-5 7 6-4 4zM41 100l6-2 1 5-6 1z"/>
+    <circle cx="26" cy="62" r="2.3"/><circle cx="81" cy="84" r="1.5"/><circle cx="58" cy="50" r="1.4"/>
+  </g>
+  <g fill="url(#iris)">
+    <path d="M29 47l3-3 3 4-4 4zM13 64l3-2 3 4-3 2zM52 96l6-4 3 3-6 6zM97 98l4-3 7 6-6 2zM111 64l6-2 2 4-6 3zM90 48l3-3 4 3-3 4zM90 25l-4-5 4-4 4 6zM37 32l4-4 3 4-3 3z"/>
+    <circle cx="64" cy="27" r="2"/><circle cx="106" cy="48" r="1.7"/><circle cx="104" cy="85" r="2"/>
+  </g>
+  <path fill="white" opacity=".58" d="M31 21l4-3 6 6-6-4zM96 43l2-6 7 2-6-.3zM84 97l5-6 4 3-4-1zM109 80l4-3 4 8-5-6zM14 81l4-5 7 6-7-4zM32 86l7 2-1 5-1-4zM17 37l8-4-3 3zM81 33l7-3 3 6-4-4z"/>
+</svg>

@@ -1,0 +1,50 @@
+/* Fixed inclusions in clear resin. Two independent passes light up different
+   clusters without moving the individual grains relative to the artwork. */
+.finish {
+  --flecks: url("/sticker-fx/stardust-dust.svg") center / 100% 100% no-repeat;
+}
+
+.finish [data-coat="ink"] {
+  background:
+    radial-gradient(ellipse at 50% 53%, transparent 29%, #ffe38424 52%, #ffd34a6b 73%, #ffc05634);
+  mix-blend-mode: multiply;
+}
+
+.finish [data-coat="light"] {
+  background: var(--flecks);
+  opacity: .88;
+}
+
+.finish [data-coat="edge"]::before,
+.finish [data-coat="edge"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--flecks);
+  mask-image: linear-gradient(120deg, transparent 30%, #0006 45%, #000 51%, transparent 67%);
+  mask-size: 275% 100%;
+  mask-position: 25% 50%;
+  filter: drop-shadow(0 0 1px #ffbe2a);
+}
+
+.finish [data-coat="edge"]::after {
+  mask-image: linear-gradient(38deg, transparent 33%, #000 43%, transparent 50%, #0007 57%, transparent 66%);
+  mask-position: 82% 50%;
+  filter: hue-rotate(-22deg) drop-shadow(0 0 1px #ffc9a6);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .finish[data-animated="true"] [data-coat="light"] {
+    opacity: .26;
+  }
+  .finish[data-animated="true"] [data-coat="edge"]::before {
+    animation: glimmer 4.9s ease-in-out var(--phase) infinite alternate;
+  }
+  .finish[data-animated="true"] [data-coat="edge"]::after {
+    animation: glimmer 3.7s ease-in-out calc(var(--phase) - 2.1s) infinite alternate-reverse;
+  }
+}
+@keyframes glimmer {
+  from { mask-position: 12% 50%; }
+  to { mask-position: 88% 50%; }
+}

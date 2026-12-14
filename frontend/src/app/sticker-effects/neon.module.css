@@ -1,0 +1,80 @@
+/* The translucent channel, frost and hot filament follow the same die cut.
+   Only the light inside the channel moves; its pigment stays fixed. */
+.finish {
+  container-type: inline-size;
+  --tube: conic-gradient(from 19deg, #7454ff, #ff37c4 16%, #ff3292 28%,
+    #a640ff 45%, #3e86ff 54%, #13f9ff 67%, #03eaff 84%, #7454ff);
+}
+
+.finish [data-coat="light"],
+.finish[data-animated="true"] [data-coat="ink"]::before {
+  --r: max(1px, 2.5cqi);
+  --lo: calc(50% - var(--r));
+  --hi: calc(50% + var(--r));
+  /* Subtract the intersection of four offsets, including around holes. */
+  mask-image: var(--cut), var(--cut), var(--cut), var(--cut), var(--cut);
+  mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center, var(--lo) 50%, var(--hi) 50%, 50% var(--lo), 50% var(--hi);
+  mask-composite: subtract, intersect, intersect, intersect;
+}
+
+.finish [data-coat="light"] { background: var(--tube); }
+.finish [data-coat="edge"] { display: none; }
+/* Set the white core slightly inside the pigment so that its bright pulse
+   still has a saturated outer wall on white artwork or backgrounds. */
+.finish[data-animated="true"] [data-coat="edge"] {
+  display: block;
+  --inner: max(.8px, 1.7cqi);
+  --outer: max(.32px, .63cqi);
+  mask-image: var(--cut), var(--cut), var(--cut), var(--cut), var(--cut),
+    var(--cut), var(--cut), var(--cut), var(--cut);
+  mask-position: center,
+    calc(50% - var(--outer)) 50%, calc(50% + var(--outer)) 50%,
+    50% calc(50% - var(--outer)), 50% calc(50% + var(--outer)),
+    calc(50% - var(--inner)) 50%, calc(50% + var(--inner)) 50%,
+    50% calc(50% - var(--inner)), 50% calc(50% + var(--inner));
+  mask-composite: intersect, intersect, intersect, subtract, intersect, intersect, intersect, intersect;
+}
+.finish [data-coat="edge"]::before {
+  content: "";
+  position: absolute;
+  inset: -25%;
+  background: conic-gradient(from -85deg, #ffffff36, #fff 42deg 71deg, #ffffff26 82deg 154deg,
+    #fff 211deg 228deg, #ffffff33 236deg 280deg, #ffffff36);
+}
+
+.finish[data-animated="true"] [data-coat="ink"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  --r: 6.2cqi;
+  background: var(--tube);
+  opacity: .64;
+}
+.finish[data-animated="true"] [data-coat="light"]::after {
+  content: "";
+  position: absolute;
+  inset: -25%;
+  background: conic-gradient(from -85deg, transparent, #baf4ff73 53deg, #ffffffda 68deg,
+    transparent 74deg 154deg, #ffd3f570 205deg, #fff3fbac 222deg, transparent 229deg);
+}
+.finish[data-animated="true"] [data-coat="ink"] {
+  filter: blur(2.7cqi);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .finish[data-animated="true"] [data-coat="edge"]::before,
+  .finish[data-animated="true"] [data-coat="light"]::after {
+    animation: current 4.6s linear var(--phase) infinite;
+  }
+}
+
+@supports not (mask-composite: subtract) {
+  .finish [data-coat] { display: none !important; }
+}
+
+@keyframes current {
+  from { transform: rotate(0turn); }
+  to { transform: rotate(1turn); }
+}

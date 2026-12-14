@@ -1,0 +1,83 @@
+/* Hot stamping. A wide satin reflection and a sharper polished lip catch
+   the same light from different angles. The grain stays fixed to the print. */
+.finish {
+  --foil-angle: calc(118deg + var(--tilt-y) * 11deg);
+  --foil-shift: calc(var(--tilt-x) * 18% + var(--tilt-y) * 5%);
+}
+
+.finish picture img {
+  filter: sepia(.59) saturate(1.27) contrast(1.1);
+}
+
+.finish [data-coat="ink"] {
+  background:
+    url("/sticker-fx/foil-grain.svg") center / 114px 114px,
+    linear-gradient(var(--foil-angle), #723009 7%, #c67212 18%, #fff3a4 28%,
+      #c07813 39%, #f2ae25 56%, #ffdf77 68%, #934309 80%, #ffe49b 94%);
+  background-blend-mode: overlay;
+  mix-blend-mode: hard-light;
+  opacity: .54;
+}
+
+.finish [data-coat="light"] {
+  mix-blend-mode: screen;
+  background:
+    linear-gradient(var(--foil-angle), transparent 32%, #ffad2644 39%,
+      #ffdc7775 43%, #fff7d8cd 44%, #ffdf7e58 45%, transparent 52%,
+      #ffc05329 60%, #fff0a466 61%, transparent 64%),
+    radial-gradient(ellipse 40% 24% at 30% 12%, #fff2bb88, transparent);
+  background-size: 215% 125%, 100% 100%;
+  background-position: calc(75% + var(--foil-shift)) 50%, center;
+  opacity: .76;
+}
+
+/* Punch out the interior, leaving an inset gilt bevel on the actual die line.
+   Sizing the inner mask by its content box also fits non-square artwork. */
+@supports (mask-composite: subtract) {
+  /* A recessed hairline separates the reflective outer stamp from the print. */
+  .finish [data-coat="ink"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    padding: 3.15%;
+    background: linear-gradient(var(--foil-angle), #673206, #2d0e00 45%, #ce8124);
+    mask: linear-gradient(#000 0 0), var(--cut) center / contain no-repeat content-box;
+    mask-composite: subtract;
+  }
+
+  .finish [data-coat="edge"] {
+    box-sizing: border-box;
+    padding: 2.5%;
+    mask: var(--cut) center / contain no-repeat,
+      var(--cut) center / contain no-repeat content-box;
+    mask-composite: subtract;
+    background: linear-gradient(calc(60deg - var(--tilt-y) * 12deg),
+      #904307 10%, #ffcf54 18%, #fff5ba 25%, #f6b534 31%, #a44f04 39%,
+      #eeb63c 50%, #fffccd 55%, #ffc849 60%, #a5550c 69%, #ffdd83 78%, #81410e 90%);
+    background-size: 172% 120%;
+    background-position: calc(45% - var(--foil-shift)) center;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .finish[data-animated="true"] [data-coat="light"] {
+    animation: gild 6.8s cubic-bezier(.35,.04,.45,1) var(--phase) infinite;
+  }
+  .finish[data-animated="true"] [data-coat="edge"] {
+    animation: bevel 6.8s ease-in-out var(--phase) infinite;
+  }
+}
+
+@keyframes gild {
+  0%, 100% { background-position: calc(91% + var(--foil-shift)) 50%, center; opacity: .55; }
+  36% { opacity: .8; }
+  54% { background-position: calc(9% + var(--foil-shift)) 50%, center; opacity: .9; }
+  70% { opacity: .75; }
+  87% { opacity: .46; }
+}
+
+@keyframes bevel {
+  0%, 100% { background-position: calc(20% - var(--foil-shift)) center; }
+  48% { background-position: calc(85% - var(--foil-shift)) center; }
+}

@@ -262,7 +262,7 @@ export function StickerEditor({ cardId, cardsById, onViewCard, stickers, onSaved
       <button type="button" className={styles.close} disabled={saving} aria-label="카드 닫기" onClick={close}><X /></button>
       <div className={styles.workspace} data-expanded={open} onClick={e => { if (e.target === e.currentTarget) close(); }}>
         <div className={styles.canvas} ref={canvas}>
-          <CometCard disabled={editing} rotateDepth={8} translateDepth={10} className="h-full w-full" innerClassName="h-full w-full">
+          <CometCard disabled={editing} showGlare={!draft.length} rotateDepth={8} translateDepth={10} className="h-full w-full" innerClassName="h-full w-full">
             <div className={styles.surface}>
               {children}
               {open ? (

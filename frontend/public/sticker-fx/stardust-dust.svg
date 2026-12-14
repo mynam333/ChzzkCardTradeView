@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" preserveAspectRatio="none">
+  <defs>
+    <radialGradient id="halo">
+      <stop stop-color="#fff"/>
+      <stop offset=".16" stop-color="#fff8b0"/>
+      <stop offset=".4" stop-color="#ffd77b" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#ff9a4f" stop-opacity="0"/>
+    </radialGradient>
+    <g id="glint">
+      <circle r="13" fill="url(#halo)"/>
+      <path d="M-10 0Q-.65-.4 0-14Q.6-.35 10 0Q.5.7 0 14Q-.5.7-10 0" fill="#fff"/>
+      <path d="M-5-5L0-1 5-5 1 0 5 5 0 1-5 5-1 0Z" fill="#fffde9"/>
+    </g>
+    <g id="trail" stroke-linecap="round" fill="none">
+      <path stroke="#ffae2f" stroke-width="2.8" d="M2 2h0M14 7h0M25 1h0M18 18h0M8 4h0M41 14h0M5 24h0"/>
+      <path stroke="#fffbd9" stroke-width="2" d="M2 1h0M14 6h0M24 1h0M18 18h0M7 4h0M41 13h0M5 23h0M39 29h0M12 31h0M21 26h0M31 5h0"/>
+      <path stroke="#ffda64" stroke-width="1.4" d="M18 11h0M48 7h0M4 6h0M22 20h0M13 4h0M32 36h0M10 21h0M27 14h0M15 9h0M6 17h0M42 4h0M33 19h0M8 33h0M9 1h0"/>
+      <path fill="#ffecd3" d="m10 10 1.8 3-2 2.2L8 13zm18 9 2 3-2 2-1.8-2z"/>
+    </g>
+  </defs>
+  <use href="#trail" transform="translate(4 89) rotate(-61)"/>
+  <use href="#trail" transform="translate(24 51) rotate(-40) scale(.87)"/>
+  <use href="#trail" transform="translate(54 65) rotate(-26) scale(.61)" opacity=".56"/>
+  <use href="#trail" transform="translate(79 21) rotate(24)"/>
+  <use href="#trail" transform="translate(86 77) rotate(-10) scale(.6)" opacity=".38"/>
+  <use href="#trail" transform="translate(120 27) rotate(46) scale(.7)"/>
+  <use href="#trail" transform="translate(141 63) rotate(-49) scale(1.3)"/>
+  <use href="#trail" transform="translate(151 99) rotate(-72) scale(1.15)"/>
+  <use href="#trail" transform="translate(179 151) rotate(-144)"/>
+  <use href="#trail" transform="translate(138 138) rotate(-37) scale(.9)"/>
+  <use href="#trail" transform="translate(93 151) rotate(14)"/>
+  <use href="#trail" transform="translate(77 187) rotate(-142)"/>
+  <use href="#trail" transform="translate(19 136) rotate(-17)"/>
+  <use href="#trail" transform="translate(45 114) rotate(8) scale(.54)" opacity=".53"/>
+  <use href="#trail" transform="translate(41 126) rotate(166) scale(1.2)"/>
+  <use href="#glint" transform="translate(41 65) rotate(17) scale(.9)"/>
+  <use href="#glint" transform="translate(58 53) rotate(9) scale(.42)"/>
+  <use href="#glint" transform="translate(91 36) rotate(-8) scale(.51)"/>
+  <use href="#glint" transform="translate(123 68) rotate(-15) scale(.53)"/>
+  <use href="#glint" transform="translate(155 48) rotate(6) scale(.94)"/>
+  <use href="#glint" transform="translate(165 87) rotate(8) scale(.57)"/>
+  <use href="#glint" transform="translate(172 127) rotate(15) scale(.69)"/>
+  <use href="#glint" transform="translate(131 147) rotate(-11) scale(.85)"/>
+  <use href="#glint" transform="translate(117 159) scale(.41)"/>
+  <use href="#glint" transform="translate(66 167) rotate(-9) scale(.84)"/>
+  <use href="#glint" transform="translate(61 136) rotate(7) scale(.45)"/>
+  <use href="#glint" transform="translate(37 115) rotate(16) scale(.75)"/>
+</svg>

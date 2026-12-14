@@ -1,0 +1,80 @@
+/* Phosphor inclusions stay fixed in the print. Each cluster charges quickly
+   then fades back into the blue-green underprint at a different rate. */
+.finish {
+  --lime: #fff 0 8%, #ffffb9 11%, #e8ff4e 17%, #abff3aac 30%, #4cf69e42 53%, transparent 100%;
+  --mint: #ffffdf 0 7%, #a8ffdf 13%, #54ffff9c 26%, #12e3ce39 51%, transparent 100%;
+  --pin: #fffdd6 0 20%, #dfff74bd 29%, transparent 95%;
+}
+
+.finish [data-coat="ink"] {
+  background: radial-gradient(ellipse 53% 48% at 49% 48%,
+    transparent 25%, #58d5bb45 54%, #248b9b88 75%, #163d70af 100%);
+  mix-blend-mode: multiply;
+}
+
+/* Pulse sibling layers so dimming one cluster never dims its neighbours. */
+.finish [data-coat="light"]::before,
+.finish [data-coat="light"]::after,
+.finish [data-coat="edge"]::before,
+.finish [data-coat="edge"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.finish [data-coat="light"]::after {
+  background:
+    radial-gradient(ellipse 18% 18% at 22% 29%, var(--lime)),
+    radial-gradient(ellipse 9% 9% at 73% 76%, var(--mint)),
+    radial-gradient(ellipse 2.6% 2.6% at 68% 79%, var(--pin)),
+    radial-gradient(ellipse 4% 4% at 78% 67%, var(--pin)),
+    radial-gradient(ellipse 4.5% 4.5% at 30% 35%, var(--pin));
+}
+
+.finish [data-coat="light"]::before {
+  background:
+    radial-gradient(ellipse 14% 14% at 80% 37%, var(--mint)),
+    radial-gradient(ellipse 16% 16% at 25% 71%, var(--lime)),
+    radial-gradient(ellipse 3% 3% at 13% 56%, var(--pin)),
+    radial-gradient(ellipse 3.4% 3.4% at 71% 29%, var(--pin)),
+    radial-gradient(ellipse 5% 5% at 17% 60%, var(--pin));
+}
+
+.finish [data-coat="edge"]::after {
+  background:
+    radial-gradient(ellipse 15% 15% at 84% 61%, var(--lime)),
+    radial-gradient(ellipse 10% 10% at 14% 49%, var(--mint)),
+    radial-gradient(ellipse 4% 4% at 35% 76%, var(--pin)),
+    radial-gradient(ellipse 3.2% 3.2% at 77% 56%, var(--pin));
+}
+
+.finish [data-coat="edge"]::before {
+  background:
+    radial-gradient(ellipse 11% 11% at 63% 33%, var(--lime)),
+    radial-gradient(ellipse 16% 16% at 39% 85%, var(--mint)),
+    radial-gradient(ellipse 4% 4% at 64% 80%, var(--pin)),
+    radial-gradient(ellipse 3.5% 3.5% at 18% 39%, var(--pin));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .finish[data-animated="true"] [data-coat="light"]::after {
+    animation: charge 5.9s ease-in-out calc(var(--phase) - 2.54s) infinite;
+  }
+  .finish[data-animated="true"] [data-coat="light"]::before {
+    animation: charge 3.8s ease-in-out calc(var(--phase) - 2.65s) infinite;
+  }
+  .finish[data-animated="true"] [data-coat="edge"]::after {
+    animation: charge 4.3s ease-in-out calc(var(--phase) - 3.93s) infinite;
+  }
+  .finish[data-animated="true"] [data-coat="edge"]::before {
+    animation: charge 6.7s ease-in-out calc(var(--phase) - 4.45s) infinite;
+  }
+}
+
+@keyframes charge {
+  0%, 100% { opacity: .14; }
+  19% { opacity: 1; }
+  34% { opacity: .74; }
+  44% { opacity: .92; }
+  83% { opacity: .27; }
+}

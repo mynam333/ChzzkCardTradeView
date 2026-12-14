@@ -1,0 +1,65 @@
+/* The flecks are fixed in the laminate. Light travels through the cuts
+   while the printed illustration between them stays clear. */
+.finish {
+  --paper: url("/sticker-fx/confetti-paper.svg") center / contain no-repeat;
+}
+.finish [data-coat="ink"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--paper);
+  opacity: .88;
+}
+.finish[data-animated="true"] [data-coat="ink"]::after {
+  filter: drop-shadow(.35px .6px .45px #4b154e55);
+}
+.finish [data-coat="light"]::before,
+.finish [data-coat="light"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  mask: var(--paper);
+}
+.finish [data-coat="light"]::before {
+  background: linear-gradient(128deg, transparent 32%, #ffb64855 41%, #fff9da 46%,
+    #fff9 48%, #ffd09c55 49%, transparent 53%, #ffe39cbb 57%, transparent 61%) 28% 50% / 240% 160%;
+}
+.finish [data-coat="light"]::after {
+  background: linear-gradient(54deg, transparent 18%, #1b78f169 29%, #e9ffffea 34%,
+    #58ffe7aa 36%, transparent 40% 57%, #ef62ffc7 66%, transparent 72%) 88% 50% / 195% 160%;
+}
+.finish [data-coat="edge"] {
+  background: linear-gradient(127deg, transparent 20%, #fff6 27%, transparent 33% 65%, #fff2 79%, transparent 83%),
+    radial-gradient(ellipse 48% 50% at 50% 46%, transparent 57%, #ff89ad1f 82%, #94ffff1a);
+}
+@supports (mask-composite: subtract) {
+  .finish [data-coat="edge"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(138deg, #fff7c9, #ff81ca 36%, #c6aaff 54%, #53ebea 79%, white);
+    opacity: .8;
+    mask: var(--cut) center / contain no-repeat, var(--cut) center / contain no-repeat;
+    mask-composite: subtract;
+    mask-position: center, calc(50% + 1px) calc(50% + 1px);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .finish[data-animated="true"] [data-coat="light"]::before {
+    animation: foilFold 5.4s ease-in-out var(--phase) infinite;
+  }
+  .finish[data-animated="true"] [data-coat="light"]::after {
+    animation: paperFlash 7.1s ease-in-out var(--phase) infinite;
+  }
+}
+@keyframes foilFold {
+  0%, 100% { background-position: 5% 55%; }
+  38% { background-position: 94% 40%; }
+  65% { background-position: 76% 48%; }
+}
+@keyframes paperFlash {
+  0%, 100% { background-position: 77% 54%; opacity: .44; }
+  30% { background-position: 24% 80%; opacity: .8; }
+  57% { background-position: 8% 34%; opacity: .53; }
+  80% { background-position: 60% 28%; opacity: .86; }
+}

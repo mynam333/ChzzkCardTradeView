@@ -1,0 +1,73 @@
+/* Two diffraction orders pass over fixed, engraved grooves. The clear part
+   of the foil lets the original print stay readable between reflections. */
+.finish {
+  --grating: calc(121deg + var(--tilt-y) * 9deg - var(--tilt-x) * 6deg);
+  --incidence: calc(50% + var(--tilt-x) * 19% + var(--tilt-y) * 12%);
+  --spectrum: linear-gradient(var(--grating),
+    #6cf6ff 8%, #ffc6f6 17%, #ff93d4 22%, #af90ff 26%, #48dfff 30%,
+    #66ffce 34%, #fff078 37%, #ffe8b8 40%, #fff 44% 49%,
+    #ffc0e7 54%, #a671ff 58%, #29dbff 62%, #8ffed3 65%,
+    #ffe764 68%, #ff9988 72%, #fff 78%, #91dbff 95%);
+}
+
+.finish [data-coat="ink"] {
+  background: var(--spectrum) var(--incidence) 50% / 245% 180%;
+  mix-blend-mode: multiply;
+  opacity: .82;
+}
+
+.finish [data-coat="light"] {
+  background: linear-gradient(var(--grating),
+    transparent 21%, #fc429f65 24%, #4b89ff4f 27%, #17fce67a 30%, #4dff9b46 34%,
+    transparent 39% 54%, #b931ff6b 57%, #4f90ff68 59%, #41ffe775 62%, #fff6 63%,
+    #61ffb85c 65%, #fa998d36 69%, transparent 74%) var(--incidence) 50% / 245% 180%;
+  mix-blend-mode: screen;
+}
+
+/* Fine nested arcs stay anchored to the backing as the bright front moves. */
+.finish[data-animated="true"] [data-coat="light"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(var(--grating), transparent 22%, #fff 30%,
+    transparent 36% 51%, #fff 60%, transparent 67%) var(--incidence) 50% / 245% 180%;
+  mask: repeating-radial-gradient(ellipse 95% 80% at 50% 105%,
+    #0000 0 9%, #0008 10%, #0000 15%) center / 28px 24px;
+  opacity: .72;
+}
+
+/* Offset a second cut in each direction rather than stretching the print,
+   so non-square stickers also catch a thin spectrum on their silhouette. */
+.finish[data-animated="true"] [data-coat="edge"]::before,
+.finish[data-animated="true"] [data-coat="edge"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: conic-gradient(from var(--grating),
+    #a481ff, #62fff5, #fff6a7, white, #ffa8ee, #a481ff, #60e8ff,
+    #7effb1, white, #ffc37e, #ff7ced, #a481ff) var(--incidence) 50% / 140% 130%;
+  mask: linear-gradient(white,white), var(--cut) calc(50% + 1px) calc(50% + 1.5px) / contain no-repeat;
+  mask-composite: subtract;
+  opacity: .84;
+}
+.finish[data-animated="true"] [data-coat="edge"]::after {
+  mask-position: center, calc(50% - 1px) calc(50% - 1.5px);
+}
+@supports not (mask-composite: subtract) {
+  .finish [data-coat="edge"] { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .finish[data-animated="true"] [data-coat="ink"],
+  .finish[data-animated="true"] [data-coat="light"],
+  .finish[data-animated="true"] [data-coat="light"]::before {
+    animation: refract 7.8s ease-in-out var(--phase) infinite;
+  }
+}
+
+@keyframes refract {
+  0%, 100% { background-position: calc(var(--incidence) - 14%) 43%; }
+  39% { background-position: calc(var(--incidence) + 18%) 60%; }
+  63% { background-position: calc(var(--incidence) + 6%) 46%; }
+  73% { background-position: calc(var(--incidence) + 8%) 48%; }
+}

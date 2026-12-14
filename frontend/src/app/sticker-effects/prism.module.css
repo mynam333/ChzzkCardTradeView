@@ -1,0 +1,90 @@
+/* The lattice stays fixed. Opposing cuts catch light at different angles. */
+.finish {
+  --facets: url("/sticker-fx/prism-cuts.svg");
+  --yaw: calc(var(--tilt-x) * 10% - var(--tilt-y) * 6%);
+}
+
+.finish [data-coat="ink"] {
+  background:
+    radial-gradient(ellipse 52% 39% at 50% 53%, #fffd 39%, transparent 91%),
+    var(--facets) 0 0 / 300% 100% no-repeat;
+  mix-blend-mode: multiply;
+  opacity: .62;
+}
+
+.finish [data-coat="ink"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  mask: var(--facets) 100% 0 / 300% 100% no-repeat;
+  background: linear-gradient(128deg, transparent 28%, #2948c49c 37%,
+    #453bec88 41%, transparent 51% 66%, #8975f789 70%, transparent 79%) 26% 50% / 225% 120%;
+}
+
+.finish [data-coat="light"]::before,
+.finish [data-coat="edge"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  mask: var(--facets) 50% 0 / 300% 100% no-repeat;
+  background-image: linear-gradient(calc(127deg + var(--tilt-y) * 9deg),
+    #5b7eff0a 20%, #84edff9e 28%, #fff 31% 33%, #fff0 35%,
+    #c4acff15 50%, #9afff7c8 56%, #fff 58% 59%, #a0caff06 62%);
+  background-position: calc(66% + var(--yaw)) center;
+  background-size: 230% 140%;
+}
+
+/* Let the print come through at the center. Keep the outer cuts polished. */
+@supports (mask-composite: intersect) {
+  .finish [data-coat="ink"]::after,
+  .finish [data-coat="light"]::before,
+  .finish [data-coat="edge"]::before {
+    mask-image: var(--facets), radial-gradient(ellipse 49% 42% at 50% 53%, #0002 39%, #000 79%);
+    mask-size: 300% 100%, 100% 100%;
+    mask-composite: intersect;
+  }
+}
+
+@supports (mask-composite: subtract) {
+  .finish [data-coat="edge"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    mask: var(--cut) center / contain no-repeat, var(--cut) center / contain no-repeat;
+    mask-position: 50% 50%, calc(50% - 1px) calc(50% + 1px);
+    mask-composite: subtract;
+    background: linear-gradient(130deg, #cafcff, #67cfff 23%, white 25%, #c1aaff 33%,
+      #ffffff40 55%, #fff 69%, #ffe29c 73%, #8980ff);
+  }
+}
+
+.finish [data-coat="edge"]::before {
+  mask-position: 100% 0;
+  background-image: linear-gradient(calc(48deg + var(--tilt-x) * 7deg),
+    #ffc6fe28 24%, #ffeea2 31%, white 34%, #fee9ed24 40%,
+    #8388ff4a 51%, #c08cffcb 58%, #fff3fc 61%, #97deff23 69%);
+  background-position: calc(33% - var(--yaw)) center;
+}
+
+.finish [data-coat="light"],
+.finish [data-coat="edge"] {
+  mix-blend-mode: screen;
+  opacity: .97;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .finish[data-animated="true"] [data-coat="ink"]::after,
+  .finish[data-animated="true"] [data-coat="light"]::before {
+    animation: refract 6.3s ease-in-out var(--phase) infinite;
+  }
+  .finish[data-animated="true"] [data-coat="edge"]::before {
+    animation: refract 6.3s ease-in-out calc(var(--phase) - 2.5s) infinite reverse;
+  }
+}
+
+@keyframes refract {
+  0%, 100% { background-position: calc(9% + var(--yaw)) center; opacity: .71; }
+  31% { background-position: calc(52% + var(--yaw)) center; opacity: 1; }
+  54% { background-position: calc(91% + var(--yaw)) center; opacity: .8; }
+  83% { background-position: calc(36% + var(--yaw)) center; opacity: .94; }
+}

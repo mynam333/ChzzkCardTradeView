@@ -1,0 +1,66 @@
+/* Frost crystallises inward from the cut. The grain stays registered to the print. */
+.finish [data-coat="ink"] {
+  background: radial-gradient(ellipse closest-side at 50% 51%,
+    transparent 32%, #94e6ff3b 50%, #58c1f2ac 77%, #789bfe 98%);
+  mix-blend-mode: multiply;
+}
+
+.finish [data-coat="light"] {
+  background: radial-gradient(ellipse closest-side at 50% 51%,
+    transparent 43%, #7ae5ff15 58%, #76dfff68 78%, #c2fcffbf);
+}
+
+.finish [data-coat="light"]::before,
+.finish [data-coat="light"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  mask: url("/sticker-fx/frost-ferns.svg") center / contain no-repeat;
+}
+
+.finish [data-coat="light"]::before {
+  background: #337dc782;
+  transform: translate(.6%, .6%);
+}
+
+.finish [data-coat="light"]::after {
+  background:
+    linear-gradient(128deg, transparent 35%, white 49%, transparent 63%) 60% 0 / 230% 100%,
+    radial-gradient(ellipse closest-side, #e0fcff05 32%, #dbfaffcc 57%, #fff 77%) center / 100% 100%;
+}
+
+@supports (mask-composite: subtract) {
+  .finish [data-coat="edge"] {
+    /* Offset full-size copies instead of stretching non-square art. */
+    mask-image: var(--cut), var(--cut), var(--cut), var(--cut), var(--cut);
+    mask-size: contain;
+    mask-repeat: no-repeat;
+    mask-position: center, calc(50% - 1.6px) center, calc(50% + 1.6px) center,
+      center calc(50% - 1.6px), center calc(50% + 1.6px);
+    mask-composite: subtract, intersect, intersect, intersect;
+    background: linear-gradient(133deg, white, #8af1ff 28%, #defeff 51%, #7eceff 72%, white);
+    opacity: .87;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .finish[data-animated="true"] [data-coat="light"]::after {
+    animation: rime 8.4s ease-in-out var(--phase) infinite alternate;
+  }
+  .finish[data-animated="true"] [data-coat="light"]::before {
+    animation: chill 8.4s ease-in-out var(--phase) infinite alternate;
+  }
+}
+
+@keyframes rime {
+  from { background-position: 105% 0, center; background-size: 230% 100%, 142% 142%; opacity: .63; }
+  42% { background-size: 230% 100%, 107% 107%; opacity: .94; }
+  65% { background-position: 24% 0, center; opacity: .81; }
+  to { background-position: 0 0, center; background-size: 230% 100%, 100% 100%; opacity: 1; }
+}
+
+@keyframes chill {
+  from { opacity: .26; }
+  46% { opacity: .75; }
+  to { opacity: .95; }
+}

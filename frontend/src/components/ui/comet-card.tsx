@@ -82,8 +82,8 @@ export const CometCard = ({
 
   const glareBackground = useMotionTemplate`radial-gradient(circle at ${glareX}% ${glareY}%, rgba(255, 255, 255, 0.9) 10%, rgba(255, 255, 255, 0.75) 20%, rgba(255, 255, 255, 0) 80%)`;
   const motionDisabled = disabled || avoidMotion;
-  const lightX = useMotionTemplate`${glareX}%`;
-  const lightY = useMotionTemplate`${glareY}%`;
+  const tiltX = useTransform(mouseXSpring, [-0.5, 0.5], [-1, 1]);
+  const tiltY = useTransform(mouseYSpring, [-0.5, 0.5], [-1, 1]);
 
   useEffect(() => {
     if (!motionDisabled) return;
@@ -129,8 +129,8 @@ export const CometCard = ({
         onMouseMove={motionDisabled ? undefined : handleMouseMove}
         onMouseLeave={motionDisabled ? undefined : handleMouseLeave}
         style={{
-          "--card-light-x": motionDisabled ? "50%" : lightX,
-          "--card-light-y": motionDisabled ? "50%" : lightY,
+          "--card-tilt-x": motionDisabled ? 0 : tiltX,
+          "--card-tilt-y": motionDisabled ? 0 : tiltY,
           rotateX: motionDisabled ? 0 : rotateX,
           rotateY: motionDisabled ? 0 : rotateY,
           translateX: motionDisabled ? 0 : translateX,
