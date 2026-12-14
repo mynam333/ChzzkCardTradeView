@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 100" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="silk" x1=".15" y1="1" x2=".35" y2=".08">
+      <stop stop-color="#7334ff"/><stop offset=".32" stop-color="#0aebff" stop-opacity=".97"/>
+      <stop offset=".63" stop-color="#44ffbe" stop-opacity=".56"/><stop offset="1" stop-color="#06f7bf" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="wave">
+      <stop stop-color="#33f7ed"/><stop offset=".23" stop-color="#9affb4"/><stop offset=".45" stop-color="#0ec3fd"/>
+      <stop offset=".67" stop-color="#ad5bff"/><stop offset=".84" stop-color="#1fefce"/><stop offset="1" stop-color="#7affeb"/>
+    </linearGradient>
+    <pattern id="rays" width="7" height="100" patternUnits="userSpaceOnUse" patternTransform="skewX(-13)">
+      <path fill="#fff" opacity=".17" d="M0 0H.4L1.7 100H0ZM3 0H4L5 100H3Z"/>
+    </pattern>
+    <path id="band" d="M-1 61C40 95 42-4 68 53S108 22 154 29V0H-1Z"/>
+  </defs>
+  <use href="#band" fill="url(#silk)"/><use href="#band" fill="url(#rays)"/>
+  <path d="M-1 61C40 95 42-4 68 53S108 22 154 29" stroke="url(#wave)" stroke-width="4" fill="none"/>
+  <path d="M-1 61C40 95 42-4 68 53S108 22 154 29" stroke="#d2ffff" stroke-width=".95" fill="none"/>
+  <path d="M0 95C42 78 44 35 67 70S116 21 152 60" stroke="url(#wave)" stroke-width="8" opacity=".42" fill="none"/>
+</svg>

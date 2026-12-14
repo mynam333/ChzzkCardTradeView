@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 132 132">
+  <defs>
+    <radialGradient id="glow"><stop stop-color="white"/><stop offset=".28" stop-color="#fffce4" stop-opacity=".78"/><stop offset="1" stop-color="#fff1bd" stop-opacity="0"/></radialGradient>
+    <g id="flare">
+      <circle r="15" fill="url(#glow)"/>
+      <path fill="#fff" d="M0-16Q.9-1 13 0Q1 1 0 16Q-1 1-13 0Q-1-1 0-16"/>
+      <path stroke="#fffc" stroke-width=".75" d="M-6-6 6 6M-5 5 5-5"/>
+    </g>
+  </defs>
+  <use href="#flare" transform="translate(83 19) rotate(11)"/>
+  <use href="#flare" transform="translate(93 32) rotate(11) scale(.45)"/>
+  <use href="#flare" transform="translate(17 76) rotate(18) scale(.79)"/>
+  <use href="#flare" transform="translate(23 23) rotate(15) scale(.37)"/>
+  <use href="#flare" transform="translate(74 87) rotate(17) scale(.42)"/>
+</svg>

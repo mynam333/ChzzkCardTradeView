@@ -3,7 +3,14 @@
 .art {
   --x: var(--card-light-x, 50%);
   --y: var(--card-light-y, 50%);
-  --specular: radial-gradient(circle at var(--x) var(--y), #fff 0%, #fffb 5%, transparent 40%);
+  --cut: var(--sticker-mask);
+  --sheet: var(--cut) center / contain no-repeat;
+  --edge: linear-gradient(135deg, white, #f3e9ff 60%, #fff);
+  --depth: 1.055;
+  --shade: #20133656;
+  --soft: 1px;
+  --lift: 1px;
+  --ink: #fff;
   display: block;
   position: relative;
   isolation: isolate;
@@ -13,96 +20,381 @@
   user-select: none;
 }
 .art picture, .art img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.art[data-animated="true"] {
+  container-type: inline-size;
+  --soft: clamp(1px, 1.7cqi, 6px);
+  --lift: clamp(1px, 1.5cqi, 5px);
+}
 .art[data-animated="true"] img { filter: drop-shadow(0 2px 2px #16103245); }
-.art::after {
+.art:not([data-effect="plain"]) img { filter: var(--print, saturate(1.12) contrast(1.06)); }
+
+/* Raised die-cut backing, printed finish, then a reflection clipped to the same alpha. */
+.art:not([data-effect="plain"])::before,
+.art:not([data-effect="plain"]) picture::before,
+.art:not([data-effect="plain"]) picture::after,
+.art:not([data-effect="plain"])::after {
   position: absolute;
   inset: 0;
-  mask: var(--sticker-mask) center / contain no-repeat;
-  background: var(--finish);
+  mask: var(--sheet);
   background-position: var(--x) var(--y);
-  mix-blend-mode: var(--blend, screen);
-  opacity: .75;
 }
-.art:is([data-effect="hologram"], [data-effect="prism"], [data-effect="foil"], [data-effect="pearl"],
-  [data-effect="frost"], [data-effect="glint"], [data-effect="aurora"])::after { content: ""; }
+.art:not([data-effect="plain"])::before {
+  content: "";
+  background: var(--edge);
+  background-position: var(--x) var(--y);
+  transform: translateY(var(--lift)) scale(var(--depth));
+  z-index: -1;
+}
+.art:not([data-effect="plain"]) picture {
+  position: relative;
+  filter: drop-shadow(0 var(--lift) var(--soft) var(--shade));
+}
+.art:not([data-effect="plain"]) picture::before {
+  content: "";
+  background: var(--film, none);
+  background-position: var(--x) var(--y);
+  mix-blend-mode: multiply;
+  opacity: var(--density, .58);
+  z-index: 1;
+}
+.art:not([data-effect="plain"])::after {
+  content: "";
+  background: var(--shine, none);
+  background-position: var(--x) var(--y);
+  opacity: var(--brilliance, .85);
+  z-index: 1;
+}
+/* The second alpha silhouette cuts a beveled highlight into the actual contour. */
+@supports (mask-composite: subtract) {
+  .art[data-animated="true"]:not([data-effect="plain"]) picture::after {
+    content: "";
+    z-index: 2;
+    background: var(--ink);
+    mask: var(--sheet), var(--sheet);
+    mask-position: center, calc(50% + var(--soft)) calc(50% + var(--soft));
+    mask-composite: subtract;
+    opacity: .87;
+  }
+}
+
+/* Each corner of the ornament sheet is a separate motion group. Thumbnails
+   paint one cached vector and do not create any animation layers. */
+.accents {
+  position: absolute;
+  inset: -16%;
+  z-index: 2;
+  background: var(--ornament) center / 100% 100% no-repeat;
+}
 .art[data-effect="hologram"] {
-  --blend: hard-light;
-  --finish: var(--specular), radial-gradient(white .6px, transparent 1px) 0 0 / 5px 5px,
-    repeating-linear-gradient(122deg, #f58cf3, #9eccff 10%, #94ffd5 18%, #fff0a3 24%, #f58cf3 34%) 0 0 / 230% 230%;
-}
-.art[data-effect="prism"] {
-  --finish: var(--specular), repeating-conic-gradient(from 45deg at var(--x) var(--y),
-    #ff3399a6 0deg 10deg, #6193ff90 18deg 31deg, #2cffe880 36deg 51deg, transparent 51deg 65deg, #edd68280 72deg);
+  --edge: repeating-linear-gradient(120deg,#ff87eb,#fff 7%,#61f8ff 15%,#ecff87 24%,#ff87eb 36%) 0 0 / 210% 210%;
+  --film: repeating-linear-gradient(124deg,#ff55ce,#a080ff 6%,#54e5ff 10%,#6affbb 14%,#fff765 20%,#ff908b 25%,#ff55ce 29%) 0 0 / 195% 195%;
+  --density: .76;
+  --shine: radial-gradient(ellipse at var(--x) var(--y),#ffffffa0,transparent 21%),
+    url("/sticker-fx/flecks.svg") 0 0 / 42% 42%,
+    repeating-linear-gradient(122deg,transparent 0 14%,#70fff887 16%,#fff9 17%,#fc68ff61 22%,transparent 28%) 0 0 / 195% 195%;
+  --brilliance: .72;
+  --shade: #5628c898;
+  --ink: linear-gradient(135deg,#fff,#71ffff,#fb8bff);
+  --accent-shade: #a377ff;
 }
 .art[data-effect="foil"] {
-  --blend: hard-light;
-  --finish: var(--specular), repeating-linear-gradient(110deg, #cd7800, #ffd95b 12%, #fffad4 15%, #db8800 25%) 0 0 / 200% 200%;
+  --edge: repeating-linear-gradient(120deg,#933804,#fbaa0d 9%,#fffbc6 14%,#feb41e 19%,#af5107 28%) 0 0 / 160% 160%;
+  --depth: 1.07;
+  --print: sepia(.74) saturate(1.46) contrast(1.19);
+  --film: repeating-linear-gradient(113deg,#b25709,#ffc64f 8%,#fff8cf 12%,#e99816 18%,#ffdf66 26%,#b25709 33%) 0 0 / 172% 172%;
+  --density: .95;
+  --shine: url("/sticker-fx/flecks.svg") center / 83% 83%,
+    repeating-linear-gradient(113deg,transparent 0 9%,#fffaddcf 12%,transparent 14% 18%,#ffffb44d 19%,transparent 21% 33%) 0 0 / 172% 172%;
+  --brilliance: .72;
+  --shade: #934100bf;
+  --ink: linear-gradient(120deg,#ffe574,white,#e4920c,#fff7cc);
+  --accent-shade: #f99900;
 }
 .art[data-effect="pearl"] {
-  --finish: var(--specular), radial-gradient(ellipse at var(--x) var(--y), #ffefee93, #f49aff77 28%, #83e8ff81 54%, #fff8bcbd 70%, transparent);
+  --edge: linear-gradient(145deg,white 16%,#ffcfed 33%,#b498ff 62%,#87f8ff 85%,white);
+  --depth: 1.08;
+  --film: radial-gradient(ellipse 56% 51% at 47% 46%,#fff0 21%,#ff85cb5c 54%,#9f6fffaa 79%,#7ae4ff 96%,#ffcaf2);
+  --density: .95;
+  --shine: radial-gradient(ellipse 8% 4% at 34% 29%,#fff 45%,transparent 76%),
+    radial-gradient(ellipse 4% 3% at 43% 26%,white 35%,transparent 80%),
+    radial-gradient(ellipse 55% 46% at 45% 54%,transparent 55%,#fff7 66%,#fff0 75%),
+    radial-gradient(ellipse at 68% 78%,#8cfff7a1,transparent 26%);
+  --ink: linear-gradient(130deg,#fffffe,#effcff 33%,#ff9ae8 78%,#fff);
+  --shade: #9248bb99;
+  --accent-shade: #ac5db5a8;
+}
+.art[data-effect="prism"] {
+  --edge: conic-gradient(from 45deg,#4d97ff,#8affff,#fff,#ff72bd,#fffa9f,#cc81ff,#4d97ff);
+  --film: url("/sticker-fx/facets.svg") center / 108% 108%;
+  --density: .78;
+  --shine: conic-gradient(from 72deg at 36% 68%,#fdffff59,transparent 6% 29%,#f365ff33 29% 35%,transparent 35% 53%,#82fff888 53%,transparent 60%),
+    linear-gradient(132deg,transparent 34%,#befbff50 43%,#ffffff92 45%,transparent 45% 46%,#fc7ada6b 48%,transparent 60%) 0 0 / 220% 160%;
+  --brilliance: .6;
+  --shade: #632dba99;
 }
 .art[data-effect="frost"] {
-  --finish: var(--specular), repeating-conic-gradient(from 30deg, #ffffff82 0deg 4deg, #6be2ff42 5deg 60deg) 0 0 / 20% 20%,
-    linear-gradient(165deg, #a7e7ff, transparent 35%, #abe2ff5c 75%, white);
+  --edge: repeating-conic-gradient(from 12deg,#a4ebff,white 7deg,#56c7ff 11deg,#eaffff 15deg);
+  --print: saturate(.87) contrast(1.04);
+  --film: radial-gradient(ellipse closest-side,#e7fbff00 20%,#94eafa 70%,#2497fc 100%);
+  --density: .88;
+  --shine: url("/sticker-fx/flecks.svg") center / 52% 52%,
+    radial-gradient(ellipse closest-side,transparent 50%,#cbf7ff70 71%,#fff 108%),
+    repeating-conic-gradient(from 45deg at 70% 88%,#dafeff36 0deg 4deg,transparent 4deg 32deg);
+  --brilliance: .56;
+  --shade: #279cffbf;
+  --accent-shade: #0c80eb9e;
+}
+.art[data-effect="neon"] {
+  --edge: linear-gradient(125deg,#23ffff 30%,#867bff 46%,#ff27bc 70%);
+  --depth: 1.1;
+  --shade: #8134e9;
+  --ink: #fff;
+  --print: contrast(1.23) saturate(1.36);
+  --shine: linear-gradient(123deg,#00eaff6b,transparent 36% 61%,#ff0fa670);
+}
+.art[data-effect="neon"] picture {
+  filter: drop-shadow(-1px -1px 0 #14efff) drop-shadow(1px 1px 0 #ff28bd) drop-shadow(0 0 2px #9d2aff);
+}
+.art[data-effect="neon"][data-animated="true"] picture {
+  filter: drop-shadow(0 0 .65cqi white) drop-shadow(-2cqi -1cqi .65cqi #00faff) drop-shadow(2cqi 1cqi .65cqi #ff00ae);
+}
+.art[data-effect="neon"][data-animated="true"] {
+  filter: drop-shadow(-1px -1px 3px #14efff99) drop-shadow(1px 2px 4px #ff26cca6);
 }
 .art[data-effect="aurora"] {
-  --finish: radial-gradient(ellipse at 65% 100%, transparent 28%, #1aefbbaa 36%, #51f7ff 38%, #9470ff99 53%, transparent 66%) 0 0 / 185% 170%,
-    linear-gradient(128deg, #46ffbf77, transparent 35%, #7a14ffa3);
+  --edge: linear-gradient(135deg,#ff7cfd,#4e57ff 27%,#6bfed5 65%,#678dff 84%,#dc77f6);
+  --film: linear-gradient(142deg,#3730bd,#36bfea 30%,#8effca 49%,#8988ff 66%,#f277f6);
+  --density: .68;
+  --shine: url('/sticker-fx/flecks.svg') center / 90% 90%, url('/sticker-fx/aurora.svg') center / 172% 130%;
+  --brilliance: .52;
+  --shade: #0659c4c7;
+  --ink: linear-gradient(145deg,#fff,#18efdd,#f5bfff);
 }
 .art[data-effect="glint"] {
-  --finish: linear-gradient(115deg, transparent 39%, #fff8 46%, #fff 48%, transparent 50% 51%, #fffa 53%, transparent 58%) 0 0 / 260% 100%;
+  --edge: linear-gradient(135deg,#baf6ff,#fff 32%,#c6bfec 61%,white 83%,#99dfff);
+  --film: linear-gradient(122deg,#7e87b4,#fbfaff 48%,#f0edff 62%,#9dabdd);
+  --shine: linear-gradient(119deg,transparent 35%,#cefcff4a 39%,#fff 43%,#fff1 47%,transparent 48% 50%,#fff 51%,transparent 53% 54%,#dfefff77 55%,transparent 58%) 0 0 / 250% 100%;
+  --accent-shade: #4999fe;
 }
-.art[data-effect="neon"] img { filter: drop-shadow(1px 0 1px #ff49c4) drop-shadow(-1px 0 1px #37fbff); }
-.art[data-effect="neon"][data-animated="true"] img { filter: drop-shadow(1px 1px 1px white) drop-shadow(2px 0 4px #ff49c4) drop-shadow(-2px 0 4px #37fbff); }
+.art[data-effect="stardust"] {
+  --edge: linear-gradient(155deg,#fffcc5 10%,#ffcb23 40%,#fff7a8 60%,#ffac26 96%);
+  --shade: #e1811c85;
+  --accent-shade: #e58d0ead;
+  --shine: url("/sticker-fx/flecks.svg") center / 75% 75%, radial-gradient(circle at 19% 24%,#ffdf808a,transparent 24%),
+    radial-gradient(circle at 76% 83%,#fff4c99c,transparent 26%);
+}
+.art[data-effect="glow"] {
+  --edge: linear-gradient(125deg,#eeffa3,#40d998 35%,#fff784 82%);
+  --shade: #2cc96b96;
+  --accent-shade: #13795582;
+  --shine: radial-gradient(circle at 86% 19%,#fff94bca,transparent 24%),radial-gradient(circle at 13% 71%,#b2ff6be0,transparent 21%);
+}
+.art[data-effect="confetti"] {
+  --edge: repeating-linear-gradient(125deg,#ff578d 0 6%,#ffc653 6% 12%,#33dbcf 12% 18%,#a482ff 18% 24%);
+  --shade: #64328782;
+  --accent-shade: #30114544;
+  --shine: linear-gradient(132deg,#fff7,transparent 33% 67%,#fff5);
+}
 
-/* Keep all particles in a single box, even on cards with many copies. */
-.dust {
-  position: absolute;
-  inset: -9%;
-  background: radial-gradient(circle at 8% 53%, #fff9a5 1.6%, transparent 3%),
-    radial-gradient(circle at 25% 14%, #ffc36a 1%, transparent 2%),
-    radial-gradient(circle at 95% 58%, #faffb4 2%, transparent 3%),
-    radial-gradient(circle at 66% 8%, #faffb4 1.5%, transparent 3%),
-    radial-gradient(circle at 74% 85%, white 1.3%, transparent 2%),
-    radial-gradient(circle at 41% 91%, #fedd75 1.2%, transparent 3%);
+.art[data-animated="true"] .accents {
+  filter: drop-shadow(0 1px 1px var(--accent-shade, #32164b44));
 }
-.dust::before, .dust::after {
-  content: "";
-  position: absolute;
-  width: 18%;
-  height: 18%;
-  right: 6%;
-  top: 13%;
-  clip-path: polygon(50% 0, 61% 38%, 100% 50%, 61% 62%, 50% 100%, 39% 62%, 0 50%, 39% 38%);
-  background: radial-gradient(white 20%, #fff395 50%, #ffbd37);
-}
-.dust::after { top: 65%; right: 77%; transform: scale(.75); }
-.art[data-effect="glow"] .dust { filter: drop-shadow(0 0 3px #cdff39) drop-shadow(0 0 6px #5dff86); }
-.art[data-effect="glow"] .dust::before, .art[data-effect="glow"] .dust::after {
-  clip-path: none; background: radial-gradient(white, #e7ff78 14%, #94ff8355 40%, transparent 67%);
-}
-.art[data-effect="confetti"] .dust {
-  background: linear-gradient(#ff4f99 0 0) 27% 88% / 5% 9% no-repeat, linear-gradient(#58eeff 0 0) 6% 44% / 7% 4% no-repeat,
-    linear-gradient(#ffbf1c 0 0) 83% 77% / 6% 6% no-repeat, linear-gradient(#9f70ff 0 0) 25% 25% / 5% 8% no-repeat;
-  transform: rotate(16deg);
-}
-.art[data-effect="confetti"] .dust::before, .art[data-effect="confetti"] .dust::after {
-  clip-path: none; width: 6%; height: 10%; background: #ff736b; transform: rotate(-48deg);
-}
-.art[data-effect="confetti"] .dust::after { background: #56efa7; }
+.art[data-animated="false"]:not([data-effect="neon"]) picture,
+.art[data-animated="false"]:not([data-effect="plain"]) img { filter: none; }
+.art[data-animated="false"]:not([data-effect="plain"])::after { opacity: .49; }
+.art[data-animated="false"][data-effect="foil"] img { filter: sepia(.7); }
+
 @media (prefers-reduced-motion: reduce) {
-  .art::after { mask-image: var(--still-mask); }
+  .art { --cut: var(--still-mask); }
 }
+
+/* Light follows the same spring as the card. These idle passes move relative to
+   that light, so the foil keeps catching it even on touch-only devices. */
 @media (prefers-reduced-motion: no-preference) {
-  .art[data-animated="true"] .dust { animation: sparkle 2.4s ease-in-out infinite alternate; }
-  .art[data-animated="true"][data-effect="glow"] .dust { animation: drift 4s ease-in-out infinite alternate; }
-  .art[data-animated="true"][data-effect="confetti"] .dust { animation: flutter 2.5s ease-in-out infinite; }
-  .art[data-animated="true"][data-effect="glint"]::after { animation: sweep 3.6s ease-in-out infinite; }
-  .art[data-animated="true"][data-effect="hologram"]::after { animation: shimmer 2.8s ease-in-out infinite alternate; }
-  .art[data-animated="true"][data-effect="aurora"]::after { animation: shimmer 5s ease-in-out infinite alternate; }
+  .art[data-animated="true"]:not([data-effect="plain"]) {
+    --dx: calc((var(--x) - 50%) * -.072);
+    --dy: calc((var(--y) - 50%) * -.072);
+    --period: 4.4s;
+  }
+  .art[data-animated="true"] .accents {
+    background: none;
+    transform: translate(var(--dx), var(--dy));
+  }
+  .art[data-animated="true"] .accents > i {
+    --delay: -.34s;
+    --speed: .92;
+    position: absolute;
+    width: 50%;
+    height: 50%;
+    top: 0;
+    left: 0;
+    transform-origin: 33% 39%;
+    background: var(--ornament) 0 0 / 200% 200% no-repeat;
+    /* Keep keyframe names literal so CSS Modules can scope them in the production build. */
+    animation-name: scintillate;
+    animation-duration: calc(var(--period) * var(--speed));
+    animation-timing-function: ease-in-out;
+    animation-delay: calc(var(--phase) + var(--delay));
+    animation-iteration-count: infinite;
+  }
+  .art .accents > i:nth-child(2) {
+    --delay: -2.12s;
+    --speed: 1.18;
+    left: 50%;
+    transform-origin: 67% 44%;
+    background-position: 100% 0;
+  }
+  .art .accents > i:nth-child(3) {
+    --delay: -1.15s;
+    --speed: 1.04;
+    top: 50%;
+    transform-origin: 33% 55%;
+    background-position: 0 100%;
+  }
+  .art .accents > i:nth-child(4) {
+    --delay: -3.13s;
+    --speed: .86;
+    top: 50%;
+    left: 50%;
+    transform-origin: 64% 68%;
+    background-position: 100% 100%;
+  }
+
+  .art[data-animated="true"][data-effect="hologram"] picture::before {
+    animation: diffraction 6.7s ease-in-out var(--phase) infinite alternate;
+  }
+  .art[data-animated="true"][data-effect="hologram"]::after {
+    animation: glitter 3.3s ease-in-out var(--phase) infinite alternate;
+  }
+  .art[data-animated="true"][data-effect="foil"] picture::before,
+  .art[data-animated="true"][data-effect="foil"]::before,
+  .art[data-animated="true"][data-effect="foil"]::after {
+    animation: burnish 5.8s ease-in-out var(--phase) infinite;
+  }
+  .art[data-animated="true"][data-effect="pearl"] .accents > i { animation-name: bob; --period: 5.4s; }
+  .art[data-animated="true"][data-effect="pearl"]::after {
+    background-size: 118% 118%;
+    animation: nacre 4.8s ease-in-out var(--phase) infinite alternate;
+  }
+  .art[data-animated="true"][data-effect="prism"] .accents > i { animation-name: refract; --period: 6s; }
+  .art[data-animated="true"][data-effect="prism"]::after {
+    animation: facets 5s ease-in-out var(--phase) infinite alternate;
+  }
+  .art[data-animated="true"][data-effect="frost"] .accents > i { animation-name: snow; --period: 6.5s; }
+  .art[data-animated="true"][data-effect="frost"]::after {
+    animation: snowfall 9s linear var(--phase) infinite;
+  }
+  .art[data-animated="true"][data-effect="neon"]::before {
+    transform: translate(calc(var(--dx) * .4), calc(var(--dy) * .4)) scale(1.11);
+    animation: neon 3.9s ease-in-out var(--phase) infinite;
+  }
+  @supports (mask-composite: subtract) {
+    .art[data-animated="true"][data-effect="neon"] picture::after {
+      background: linear-gradient(108deg, #31ffff75 32%, #fff 45% 54%, #ff57e593 68%) 0 0 / 255% 100%;
+      animation: charge 3.9s ease-in-out var(--phase) infinite alternate;
+    }
+  }
+  .art[data-animated="true"][data-effect="neon"]::after {
+    background-size: 165% 165%;
+    animation: diffraction 3.9s ease-in-out var(--phase) infinite alternate;
+  }
+  .art[data-animated="true"][data-effect="aurora"]::after {
+    animation: curtain 8.2s ease-in-out var(--phase) infinite alternate;
+  }
+  .art[data-animated="true"][data-effect="glint"]::after {
+    animation: sweep 4.4s ease-in-out var(--phase) infinite;
+  }
+  .art[data-animated="true"][data-effect="stardust"] .accents > i { animation-name: twinkle; --period: 3.1s; }
+  .art[data-animated="true"][data-effect="stardust"]::after {
+    animation: glitter 4.2s ease-in-out var(--phase) infinite alternate;
+  }
+  .art[data-animated="true"][data-effect="glow"] .accents > i { animation-name: firefly; --period: 5.5s; }
+  .art[data-animated="true"][data-effect="glow"]::after {
+    animation: breathe 3s ease-in-out var(--phase) infinite alternate;
+  }
+  .art[data-animated="true"][data-effect="confetti"] .accents > i { animation-name: tumble; --period: 4.1s; }
 }
-@keyframes sparkle { from { opacity: .48; transform: scale(.9); } to { opacity: 1; transform: scale(1.04) rotate(6deg); } }
-@keyframes drift { from { opacity: .45; transform: translate(-4%, 7%); } to { opacity: 1; transform: translate(6%, -6%) rotate(18deg); } }
-@keyframes flutter { 0%, 100% { opacity: 0; transform: translateY(-8%) rotate(8deg); } 25%, 72% { opacity: 1; } 96% { opacity: 0; transform: translateY(8%) rotate(25deg); } }
-@keyframes sweep { 0% { background-position: 100% center; } 58%, 100% { background-position: 0 center; } }
-@keyframes shimmer { from { opacity: .48; } to { opacity: .82; } }
+
+@keyframes diffraction {
+  from { background-position: calc(var(--x) - 26%) calc(var(--y) + 5%); }
+  to { background-position: calc(var(--x) + 26%) calc(var(--y) - 5%); }
+}
+@keyframes glitter {
+  from { opacity: .38; background-position: var(--x) var(--y); }
+  to { opacity: .86; background-position: calc(var(--x) + 8%) calc(var(--y) - 5%); }
+}
+@keyframes burnish {
+  0%,100% { background-position: calc(var(--x) - 18%) var(--y); }
+  34% { background-position: calc(var(--x) + 6%) var(--y); }
+  44%,55% { background-position: calc(var(--x) + 24%) var(--y); }
+}
+@keyframes nacre {
+  from { background-position: calc(var(--x) - 21%) calc(var(--y) + 16%); opacity: .77; }
+  to { background-position: calc(var(--x) + 12%) calc(var(--y) - 12%); opacity: 1; }
+}
+@keyframes facets {
+  0% { background-position: center, calc(var(--x) + 30%) var(--y); opacity: .58; }
+  43% { opacity: .66; }
+  65% { opacity: .4; }
+  100% { background-position: center, calc(var(--x) - 30%) var(--y); opacity: .68; }
+}
+@keyframes snowfall {
+  from { background-position: var(--x) var(--y), center, center; }
+  to { background-position: var(--x) calc(var(--y) + 108.33333%), center, center; }
+}
+@keyframes charge {
+  from { background-position: 105% center; }
+  to { background-position: -5% center; }
+}
+@keyframes neon {
+  0%,100% { opacity: .92; filter: hue-rotate(-16deg) brightness(1.1); }
+  50% { opacity: .58; filter: hue-rotate(25deg) brightness(1.55); }
+  68% { opacity: 1; filter: hue-rotate(9deg) brightness(1.35); }
+}
+@keyframes curtain {
+  0% { background-position: center, calc(var(--x) - 39%) calc(var(--y) + 15%); opacity: .57; }
+  43% { opacity: .79; }
+  67% { background-position: center, calc(var(--x) + 9%) calc(var(--y) - 29%); opacity: .49; }
+  100% { background-position: center, calc(var(--x) + 38%) calc(var(--y) + 12%); opacity: .69; }
+}
+@keyframes sweep {
+  0%, 12% { background-position: calc(var(--x) + 54%) center; }
+  59%, 100% { background-position: calc(var(--x) - 54%) center; }
+}
+@keyframes scintillate {
+  0%, 68%, 100% { opacity: .15; transform: scale(.57) rotate(-11deg); }
+  28% { opacity: 1; transform: scale(1.04) rotate(4deg); }
+  43% { opacity: .74; transform: scale(.9) rotate(9deg); }
+}
+@keyframes twinkle {
+  0%,100% { transform: translate(0, 2%) scale(.78) rotate(-9deg); opacity: .68; }
+  39% { transform: translate(2%, -2%) scale(1.06) rotate(4deg); opacity: 1; }
+  70% { transform: translate(-1%, -4%) scale(.93) rotate(9deg); opacity: .9; }
+}
+@keyframes bob {
+  0%,100% { transform: translateY(3%); }
+  50% { transform: translateY(-4%) scale(1.045); }
+}
+@keyframes refract {
+  0%,100% { transform: perspective(140px) rotateY(-26deg) rotate(-8deg); }
+  38% { transform: perspective(140px) rotateY(13deg) rotate(4deg); }
+  74% { transform: perspective(140px) rotateY(49deg) rotate(11deg); }
+}
+@keyframes snow {
+  0%,100% { transform: translate(-2%,-4%) rotate(-11deg); opacity: .87; }
+  50% { transform: translate(3%,4%) rotate(13deg); opacity: 1; }
+}
+@keyframes firefly {
+  0%,100% { transform: translate(-5%, -4%) rotate(9deg); opacity: .77; }
+  24% { transform: translate(5%, 1%) rotate(-14deg); opacity: 1; }
+  54% { transform: translate(-2%, 6%) rotate(-4deg); opacity: .83; }
+  77% { transform: translate(-8%, 2%) rotate(13deg); opacity: .49; }
+}
+@keyframes breathe { from { opacity: .27; } to { opacity: 1; } }
+@keyframes tumble {
+  0% { opacity: 0; transform: translate(-4%,-11%) rotate(-14deg) scaleX(.63); }
+  14% { opacity: 1; }
+  40% { transform: translate(4%,-4%) rotate(7deg) scaleX(.97); }
+  76% { opacity: 1; transform: translate(-2%,4%) rotate(-2deg) scaleX(.86); }
+  100% { opacity: 0; transform: translate(5%,12%) rotate(15deg) scaleX(.54); }
+}

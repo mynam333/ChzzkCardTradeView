@@ -245,7 +245,7 @@ export function StickerEditor({ cardId, cardsById, onViewCard, stickers, onSaved
       <button type="button" className={styles.seal} key={design.id} disabled={!left || draft.length >= LIMIT}
         aria-label={design.name + (left ? ' 붙이기, ' + left + '장 남음' : ' 사용 중')}
         onPointerDown={e => begin(e, sticker, null)} onClick={e => { if (!e.detail) place(sticker); }}>
-        <span className={styles.art}><StickerArt sticker={design} /></span>
+        <span className={styles.art}><StickerArt sticker={design} animated={left > 0} /></span>
         <span className={styles.caption}>{design.name}</span>
         <small>{left ? (design.animated ? '움짤 · ' : '') + STICKER_EFFECTS[design.effect] : '사용 중'}</small>
         {left > 1 && <span className={styles.stock}>×{left}</span>}

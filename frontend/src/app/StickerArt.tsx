@@ -1,27 +1,43 @@
-import type { CSSProperties } from 'react';
+import { memo, type CSSProperties } from 'react';
 import { API_BASE_URL } from '@/lib/api';
-import type { PlacedSticker, StickerDefinition } from '@/lib/stickers';
+import type { PlacedSticker, StickerDefinition, StickerEffect } from '@/lib/stickers';
 import styles from './StickerArt.module.css';
 
-type Design = Pick<StickerDefinition, 'name' | 'image_url' | 'effect' | 'animated'>;
+type Design = Pick<StickerDefinition, 'name' | 'image_url' | 'effect' | 'animated'> & { copy_no?: number };
 const assetHost = API_BASE_URL.replace(/\/api\/?$/, '');
+const ornaments: Partial<Record<StickerEffect, string>> = {
+  hologram: 'glints', stardust: 'stardust', foil: 'glints', pearl: 'pearls', prism: 'shards',
+  frost: 'frost', confetti: 'confetti', glint: 'glints', glow: 'fireflies'
+};
 
-export function StickerArt({ sticker, animated = false }: { sticker: Design; animated?: boolean }) {
+export const StickerArt = memo(function StickerArt({ sticker, animated = false }: { sticker: Design; animated?: boolean }) {
   const full = assetHost + sticker.image_url;
   const still = sticker.animated ? full.replace(/\.webp$/, '-still.webp') : full;
   const src = animated ? full : still;
-  const particles = sticker.effect === 'stardust' || sticker.effect === 'glow' || sticker.effect === 'confetti';
+  const ornament = ornaments[sticker.effect];
+  // Keep repeat copies out of sync without restarting motion during a drag.
+  const seed = (sticker.name.charCodeAt(0) || 0) + (sticker.copy_no ?? 1) * 7;
+  const phase = animated ? (seed % 19) * -237 : 0;
   return (
     <span className={styles.art} data-effect={sticker.effect} data-animated={animated}
-      style={{ '--sticker-mask': 'url(' + JSON.stringify(src) + ')', '--still-mask': 'url(' + JSON.stringify(still) + ')' } as CSSProperties}>
+      style={{
+        '--sticker-mask': 'url(' + JSON.stringify(src) + ')',
+        '--still-mask': 'url(' + JSON.stringify(still) + ')',
+        '--phase': phase + 'ms',
+        '--ornament': ornament && 'url("/sticker-fx/' + ornament + '.svg")'
+      } as CSSProperties}>
       <picture>
         {animated && sticker.animated && <source media="(prefers-reduced-motion: reduce)" srcSet={still} />}
         <img src={src} alt={sticker.name} draggable={false} loading={animated ? 'eager' : 'lazy'} decoding="async" />
       </picture>
-      {particles && <span className={styles.dust} aria-hidden="true" />}
+      {ornament && (
+        <span className={styles.accents} aria-hidden="true">
+          {animated && <><i /><i /><i /><i /></>}
+        </span>
+      )}
     </span>
   );
-}
+});
 
 export function StickerLayer({ stickers, animated = false }: { stickers?: PlacedSticker[]; animated?: boolean }) {
   if (!stickers?.length) return null;

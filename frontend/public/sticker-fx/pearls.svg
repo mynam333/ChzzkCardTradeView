@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 132 132">
+  <defs>
+    <radialGradient id="opal" cx=".36" cy=".27" r=".8">
+      <stop stop-color="#fff"/><stop offset=".27" stop-color="#fff6ef"/><stop offset=".5" stop-color="#ffc1ea"/>
+      <stop offset=".74" stop-color="#ae90ed"/><stop offset=".88" stop-color="#a8f5ff"/><stop offset="1" stop-color="#fff"/>
+    </radialGradient>
+    <g id="bead">
+      <circle r="10" fill="url(#opal)" stroke="#fff" stroke-width="1.25"/>
+      <path d="M-7-2Q-5-7 0-7" fill="none" stroke="white" stroke-width="2.3" stroke-linecap="round"/>
+      <circle cx="5" cy="4" r="1.4" fill="white"/>
+    </g>
+  </defs>
+  <use href="#bead" transform="translate(94 22) scale(.94)"/>
+  <use href="#bead" transform="translate(103 37) scale(.45)"/>
+  <use href="#bead" transform="translate(6 72) scale(.76)"/>
+  <use href="#bead" transform="translate(15 84) scale(.42)"/>
+  <use href="#bead" transform="translate(22 5) scale(.5)"/>
+  <use href="#bead" transform="translate(79 93) scale(.54)"/>
+</svg>
