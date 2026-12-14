@@ -53,6 +53,10 @@ import { fuzzyScore } from '@/lib/search';
 import { CosmeticFrame } from './CosmeticFrame';
 import { CosmeticFrameStatus } from './CosmeticFrameStatus';
 import { CosmeticName } from './CosmeticName';
+import { StickerArt } from './StickerArt';
+import { StickerSheet } from './StickerPackDialog';
+import { StickerPackEditor, stickerPackError } from './StickerPackEditor';
+import { parseStickerPack, type StickerDefinition } from '@/lib/stickers';
 import { AdminTitlesTab } from './AdminTitlesTab';
 import { AdminAchievementsTab } from './AdminAchievementsTab';
 import { formatLocalDateTime, formatLocalDateTimeInput, localDateTimeInputToIso, parseAppDate } from '@/lib/time';
@@ -259,8 +263,12 @@ export const AdminTab: React.FC = () => {
 
   // 상점 관리
   const [shopItems, setShopItems] = useState<ShopItem[]>([]);
-  const emptyShopForm = { id: 0, type: 'border' as ShopItem['type'], name: '', description: '', price: 1000, style_json: '', font_url: '', font_family: '', active: true, purchase_limit: 0, sale_start_at: '', sale_end_at: '', limited_total_quantity: 0, sold_quantity: 0 };
+  const emptyShopForm = { id: 0, type: 'border' as ShopItem['type'], name: '', description: '', price: 1000, style_json: '', font_url: '', font_family: '', active: true, purchase_limit: 0, sale_start_at: '', sale_end_at: '', limited_total_quantity: 0, sold_quantity: 0, stickers: [] as StickerDefinition[] };
   const [shopForm, setShopForm] = useState({ ...emptyShopForm });
+  const [uploadingStickers, setUploadingStickers] = useState(false);
+  const [savingShopItem, setSavingShopItem] = useState(false);
+  const shopFormBusy = uploadingStickers || savingShopItem;
+  const shopFormRef = React.useRef<HTMLDivElement>(null);
   const [freeDrawInterval, setFreeDrawInterval] = useState('24');
   const [freeDrawMaxStack, setFreeDrawMaxStack] = useState('1');
   const [isSavingInterval, setIsSavingInterval] = useState(false);
@@ -1044,7 +1052,7 @@ export const AdminTab: React.FC = () => {
       const res = await apiFetch('/admin/shop/items');
       if (res.ok) {
         const items = await res.json();
-        setShopItems(Array.isArray(items) ? items.filter((item) => item?.type === 'border' || item?.type === 'name_effect') : items);
+        setShopItems(Array.isArray(items) ? items.filter((item) => item?.type === 'border' || item?.type === 'name_effect' || item?.type === 'sticker_pack') : []);
       }
     } catch { /* noop */ }
   };
@@ -1270,10 +1278,18 @@ export const AdminTab: React.FC = () => {
   };
 
   const submitShopItem = async () => {
+    if (shopFormBusy) return;
     if (!shopForm.name.trim()) { toast('이름을 입력해 주세요.'); return; }
     
     let processedStyleJson = shopForm.style_json || null;
-    if (shopForm.style_json.trim()) {
+    const isPack = shopForm.type === 'sticker_pack';
+    if (isPack) {
+      const error = stickerPackError(shopForm.stickers);
+      if (error) { toast(error, 'error'); return; }
+      processedStyleJson = JSON.stringify({
+        stickers: shopForm.stickers.map(sticker => ({ ...sticker, name: sticker.name.trim(), image_url: sticker.image_url.trim() }))
+      });
+    } else if (shopForm.style_json.trim()) {
       try {
         const parsed = JSON.parse(shopForm.style_json);
         if (parsed.css && typeof parsed.css === 'string') {
@@ -1289,13 +1305,14 @@ export const AdminTab: React.FC = () => {
     const payload = {
       type: shopForm.type, name: shopForm.name, description: shopForm.description || null,
       price: Math.max(0, Number(shopForm.price) || 0), style_json: processedStyleJson,
-      font_url: shopForm.font_url || null, font_family: shopForm.font_family || null, active: shopForm.active,
+      font_url: isPack ? null : shopForm.font_url || null, font_family: isPack ? null : shopForm.font_family || null, active: shopForm.active,
       purchase_limit: Math.max(0, Number(shopForm.purchase_limit) || 0),
       sale_start_at: shopForm.sale_start_at ? localDateTimeInputToIso(shopForm.sale_start_at) : null,
       sale_end_at: shopForm.sale_end_at ? localDateTimeInputToIso(shopForm.sale_end_at) : null,
       limited_total_quantity: Math.max(0, Number(shopForm.limited_total_quantity) || 0)
     };
     try {
+      setSavingShopItem(true);
       const url = shopForm.id ? `/admin/shop/items/${shopForm.id}` : '/admin/shop/items';
       const res = await apiFetch(url, { method: 'POST', body: JSON.stringify(payload) });
       const data = await res.json();
@@ -1305,6 +1322,7 @@ export const AdminTab: React.FC = () => {
         fetchShopItems();
       } else toast(data.message || '저장 실패', 'error');
     } catch { toast('서버 통신 에러', 'error'); }
+    finally { setSavingShopItem(false); }
   };
 
   const toggleShopActive = async (item: any) => {
@@ -1315,7 +1333,8 @@ export const AdminTab: React.FC = () => {
     } catch { toast('서버 통신 에러', 'error'); }
   };
 
-  const editShopItem = (item: any) => {
+  const editShopItem = (item: ShopItem) => {
+    if (shopFormBusy) return;
     setShopForm({
       id: item.id, type: item.type, name: item.name, description: item.description || '',
       price: item.price, style_json: item.style_json || '', font_url: item.font_url || '',
@@ -1323,8 +1342,10 @@ export const AdminTab: React.FC = () => {
       sale_start_at: item.sale_start_at ? formatLocalDateTimeInput(item.sale_start_at) : '',
       sale_end_at: item.sale_end_at ? formatLocalDateTimeInput(item.sale_end_at) : '',
       limited_total_quantity: item.limited_total_quantity || 0,
-      sold_quantity: item.sold_quantity || 0
+      sold_quantity: item.sold_quantity || 0,
+      stickers: item.type === 'sticker_pack' ? parseStickerPack(item.style_json) : []
     });
+    shopFormRef.current?.scrollIntoView({ block: 'start' });
   };
 
   // ---- 유지보수 ----
@@ -3604,31 +3625,33 @@ export const AdminTab: React.FC = () => {
           </div>
 
           {/* 아이템 추가/수정 폼 */}
-          <div className="rounded-2xl border border-border bg-card p-5 shadow-sm space-y-3">
+          <div ref={shopFormRef} className="scroll-mt-20 min-w-0 rounded-2xl border border-border bg-card p-4 shadow-sm space-y-3 sm:p-5">
             <h3 className="text-sm font-bold flex items-center gap-1.5">
               <Store className="h-4 w-4" /> {shopForm.id ? `아이템 수정 (#${shopForm.id})` : '코스메틱 아이템 추가'}
             </h3>
 
-            <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px] xl:items-start">
-              <div className="space-y-3">
+            <div className={shopForm.type === 'sticker_pack' ? 'min-w-0' : 'grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px] xl:items-start'}>
+              <fieldset disabled={savingShopItem} className="min-w-0 space-y-3">
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="text-[11px] font-bold text-muted-foreground block mb-1">종류</label>
-                    <select value={shopForm.type} onChange={(e) => setShopForm({ ...shopForm, type: e.target.value as any })}
+                    <select aria-label="아이템 종류" value={shopForm.type} disabled={uploadingStickers || (!!shopForm.id && shopForm.type === 'sticker_pack')}
+                      onChange={(e) => setShopForm({ ...shopForm, type: e.target.value as ShopItem['type'] })}
                       className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs">
                       <option value="border">테두리</option>
                       <option value="name_effect">이름 이펙트</option>
+                      <option value="sticker_pack" disabled={!!shopForm.id && shopForm.type !== 'sticker_pack'}>스티커 팩</option>
                     </select>
                   </div>
                   <div>
                     <label className="text-[11px] font-bold text-muted-foreground block mb-1">가격 (P)</label>
-                    <input type="number" min={0} value={shopForm.price}
+                    <input type="number" aria-label="가격 (P)" min={0} value={shopForm.price}
                       onChange={(e) => setShopForm({ ...shopForm, price: Number(e.target.value) })}
                       className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs" />
                   </div>
                 </div>
 
-                <input type="text" placeholder="아이템 이름" value={shopForm.name}
+                <input type="text" placeholder={shopForm.type === 'sticker_pack' ? '스티커 팩 이름' : '아이템 이름'} value={shopForm.name}
                   onChange={(e) => setShopForm({ ...shopForm, name: e.target.value })}
                   className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs" />
                 <input type="text" placeholder="설명 (선택)" value={shopForm.description}
@@ -3636,8 +3659,8 @@ export const AdminTab: React.FC = () => {
                   className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs" />
 
                 <div>
-                  <label className="text-[11px] font-bold text-muted-foreground block mb-1">1인 최대 구매 갯수 (0 = 무제한)</label>
-                  <input type="number" min={0} value={shopForm.purchase_limit}
+                  <label className="text-[11px] font-bold text-muted-foreground block mb-1">1인 최대 구매 개수 (0 = 무제한)</label>
+                  <input type="number" aria-label="1인 최대 구매 개수" min={0} value={shopForm.purchase_limit}
                     onChange={(e) => setShopForm({ ...shopForm, purchase_limit: Math.max(0, Number(e.target.value) || 0) })}
                     className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs" />
                 </div>
@@ -3686,8 +3709,19 @@ export const AdminTab: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 커스텀 CSS (테두리/이름 이펙트 공통 · 클래스명 + CSS 코드 전문) */}
-                {(() => {
+                {shopForm.type === 'sticker_pack' ? (
+                  <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px] xl:items-start">
+                    <StickerPackEditor key={shopForm.id} stickers={shopForm.stickers} editing={!!shopForm.id}
+                      setUploading={setUploadingStickers}
+                      onChange={stickers => setShopForm(current => ({ ...current, stickers }))} />
+                    <div className="space-y-3 rounded-2xl border border-border/70 bg-gradient-to-br from-secondary/40 via-card to-primary/5 p-4 shadow-inner xl:sticky xl:top-4">
+                      <h4 className="text-xs font-black">스티커 씰 미리보기</h4>
+                      {shopForm.stickers.length > 0
+                        ? <StickerSheet stickers={shopForm.stickers} />
+                        : <p className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">이미지를 추가하면 스티커 씰이 여기에 표시됩니다.</p>}
+                    </div>
+                  </div>
+                ) : (() => {
                   const isBorder = shopForm.type === 'border';
                   const parsed = (() => { try { return JSON.parse(shopForm.style_json || '{}'); } catch { return {}; } })();
                   const curClass = typeof parsed?.class === 'string' ? parsed.class : '';
@@ -3759,14 +3793,14 @@ export const AdminTab: React.FC = () => {
                   );
                 })()}
 
-                <div>
+                {shopForm.type !== 'sticker_pack' && <div>
                   <label className="text-[11px] font-bold text-muted-foreground block mb-1">
                     스타일 (CSS JSON · 고급)
                   </label>
                   <textarea rows={2} placeholder='{"borderColor":"#ff0000"}' value={shopForm.style_json}
                     onChange={(e) => setShopForm({ ...shopForm, style_json: e.target.value })}
                     className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs font-mono" />
-                </div>
+                </div>}
 
                 {shopForm.type === 'name_effect' && (
                   <div className="grid grid-cols-2 gap-2">
@@ -3782,10 +3816,10 @@ export const AdminTab: React.FC = () => {
                   </div>
                 )}
 
-              </div>
+              </fieldset>
 
               {/* 미리보기 */}
-              <div className="rounded-2xl border border-border/70 bg-gradient-to-br from-secondary/40 via-card to-primary/5 p-4 shadow-inner xl:sticky xl:top-4">
+              {shopForm.type !== 'sticker_pack' && <div className="rounded-2xl border border-border/70 bg-gradient-to-br from-secondary/40 via-card to-primary/5 p-4 shadow-inner xl:sticky xl:top-4">
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-black text-foreground">큰 미리보기</span>
                   <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary">
@@ -3819,7 +3853,7 @@ export const AdminTab: React.FC = () => {
                 <p className="mt-3 text-[10px] leading-relaxed text-muted-foreground">
                   실제 카드 비율에 가깝게 보여줍니다. 애니메이션 테두리는 이 영역에서 바로 확인할 수 있습니다.
                 </p>
-              </div>
+              </div>}
             </div>
 
             <label className="flex items-center gap-2 text-xs font-bold">
@@ -3828,11 +3862,11 @@ export const AdminTab: React.FC = () => {
             </label>
 
             <div className="flex gap-2">
-              <button onClick={submitShopItem} className="flex-1 rounded-lg bg-primary py-2 text-xs font-bold text-primary-foreground hover:bg-primary/90">
-                {shopForm.id ? '수정 저장' : '아이템 추가'}
+              <button onClick={submitShopItem} disabled={shopFormBusy} className="flex-1 rounded-lg bg-primary py-2 text-xs font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
+                {savingShopItem ? '저장 중…' : shopForm.id ? '수정 저장' : shopForm.type === 'sticker_pack' ? '스티커 팩 등록' : '아이템 추가'}
               </button>
               {shopForm.id ? (
-                <button onClick={() => setShopForm({ ...emptyShopForm })} className="rounded-lg bg-secondary px-4 py-2 text-xs font-bold hover:bg-secondary/80">취소</button>
+                <button disabled={shopFormBusy} onClick={() => setShopForm({ ...emptyShopForm })} className="rounded-lg bg-secondary px-4 py-2 text-xs font-bold hover:bg-secondary/80">취소</button>
               ) : null}
             </div>
           </div>
@@ -3849,7 +3883,11 @@ export const AdminTab: React.FC = () => {
               ) : shopItems.map((item) => (
                 <div key={item.id} className="flex items-center justify-between gap-2 rounded-lg bg-secondary/30 px-3 py-2">
                   <div className="flex items-center gap-3 min-w-0">
-                    {item.type === 'border' ? (
+                    {item.type === 'sticker_pack' ? (
+                      <div className="size-10 shrink-0">
+                        {parseStickerPack(item.style_json).slice(0, 1).map(sticker => <StickerArt key={sticker.id} sticker={sticker} />)}
+                      </div>
+                    ) : item.type === 'border' ? (
                       <div className="relative shrink-0 overflow-hidden rounded-lg border border-border/80 bg-gradient-to-br from-secondary to-card" style={{ width: '32px', height: '51.2px' }}>
                         <div style={{
                           width: '224px',
@@ -3872,7 +3910,7 @@ export const AdminTab: React.FC = () => {
                     <div className="min-w-0">
                       <p className="text-xs font-bold truncate flex items-center gap-1.5">
                         {item.name}
-                        <span className="rounded bg-secondary px-1.5 py-0.5 text-[9px] font-bold text-muted-foreground">{item.type === 'border' ? '테두리' : '이름 이펙트'}</span>
+                        <span className="rounded bg-secondary px-1.5 py-0.5 text-[9px] font-bold text-muted-foreground">{item.type === 'sticker_pack' ? '스티커 팩' : item.type === 'border' ? '테두리' : '이름 이펙트'}</span>
                         {!item.active && <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[9px] font-bold text-red-500">비활성</span>}
                         {(item.sale_start_at || item.sale_end_at || (item.limited_total_quantity || 0) > 0) && (
                           <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-600">한정</span>
@@ -3893,7 +3931,7 @@ export const AdminTab: React.FC = () => {
                   </div>
                   <div className="flex shrink-0 flex-col items-end gap-1">
                     <div className="flex gap-1">
-                      <button onClick={() => editShopItem(item)} className="rounded bg-secondary px-2 py-1 text-[10px] font-bold hover:bg-secondary/80">수정</button>
+                      <button disabled={shopFormBusy} onClick={() => editShopItem(item)} className="rounded bg-secondary px-2 py-1 text-[10px] font-bold hover:bg-secondary/80">수정</button>
                       <button onClick={() => toggleShopActive(item)}
                         className={`rounded px-2 py-1 text-[10px] font-bold ${item.active ? 'bg-red-500/10 text-red-500 hover:bg-red-500/20' : 'bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20'}`}>
                         {item.active ? '비활성화' : '활성화'}

@@ -172,10 +172,12 @@ import {
   equipToCard,
   unequipFromCard,
   adminGetShopItems,
+  adminUploadStickerImage,
   adminCreateShopItem,
   adminUpdateShopItem,
   adminResetPurchases
 } from '../controllers/shopController';
+import { getMyStickers, updateCardStickers } from '../controllers/cardStickersController';
 import {
   getMinigameStatus,
   getActiveMinigameSession,
@@ -394,8 +396,10 @@ router.patch('/cards/:card_id/lock', authMiddleware, banCheckMiddleware, updateM
 router.post('/cards/sell', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, sellCards);
 router.post('/cards/fuse', authMiddleware, banCheckMiddleware, accountInteractionRestrictionMiddleware, fuseCards);
 
-// 상점 (코스메틱: 테두리 / 이름 이펙트)
+// 상점 (코스메틱: 테두리 / 이름 이펙트 / 스티커 팩)
 router.get('/shop/items', authMiddleware, getShopItems);
+router.get('/shop/stickers', authMiddleware, getMyStickers);
+router.put('/cards/:card_id/stickers', authMiddleware, banCheckMiddleware, updateCardStickers);
 router.get('/shop/inventory', authMiddleware, getMyCosmetics);
 router.get('/shop/inventory-counts', authMiddleware, getMyCosmeticCounts);
 router.get('/shop/purchases', authMiddleware, getMyPurchases);
@@ -404,6 +408,7 @@ router.post('/cards/:card_id/equip', authMiddleware, banCheckMiddleware, equipTo
 router.post('/cards/:card_id/unequip', authMiddleware, banCheckMiddleware, unequipFromCard);
 // 관리자 상점 관리
 router.get('/admin/shop/items', authMiddleware, adminMiddleware, adminGetShopItems);
+router.post('/admin/shop/sticker-image', authMiddleware, adminMiddleware, uploadSingleImage, adminUploadStickerImage);
 router.post(
   '/admin/shop/items',
   authMiddleware,

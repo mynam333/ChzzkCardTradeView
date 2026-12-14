@@ -10,27 +10,15 @@ import { apiFetch } from '@/lib/api';
 import { isDesktopEasterEggSurface, resolveEasterEggTerminalCode } from '@/lib/easterEgg';
 import { CosmeticName } from './CosmeticName';
 import { CardPreview } from './CardPreview';
-import { Sparkles, Coins, ShoppingBag, Store, Search, ChevronLeft, ChevronRight, Layers, Ticket, Hourglass, BadgePercent } from 'lucide-react';
+import { PackThumbnail, StickerPackDialog } from './StickerPackDialog';
+import { parseStickerPack } from '@/lib/stickers';
+import type { ShopItem } from '@/lib/types';
+import { Sparkles, Coins, ShoppingBag, Store, Search, ChevronLeft, ChevronRight, Layers, Ticket, Hourglass, BadgePercent, Sticker } from 'lucide-react';
 import { parseAppDate } from '@/lib/time';
 import { useStreamerLiveStatuses } from '@/lib/streamerLiveStatus';
 
-interface ShopItem {
-  id: number;
-  type: 'border' | 'name_effect';
-  name: string;
-  description: string | null;
-  price: number;
-  style_json: string | null;
-  font_url: string | null;
-  font_family: string | null;
-  purchase_limit: number;
-  listed_at?: string | null;
-  created_at?: string | null;
-  sale_start_at?: string | null;
-  sale_end_at?: string | null;
-  limited_total_quantity?: number;
-  sold_quantity?: number;
-}
+const isShopCategory = (value: unknown): value is ShopItem['type'] =>
+  value === 'border' || value === 'name_effect' || value === 'sticker_pack';
 
 const getShopSaleState = (item: ShopItem, now = Date.now()) => {
   const startMs = parseAppDate(item.sale_start_at)?.getTime() ?? NaN;
@@ -48,6 +36,14 @@ const getShopSaleState = (item: ShopItem, now = Date.now()) => {
 
 const getShopListedTime = (item: ShopItem) =>
   parseAppDate(item.listed_at || item.created_at)?.getTime() ?? 0;
+
+const getPurchaseLabel = (sale: ReturnType<typeof getShopSaleState>, soldOut: boolean, buying: boolean) => {
+  if (sale.notStarted) return '판매 예정';
+  if (sale.ended) return '판매 종료';
+  if (sale.totalSoldOut) return '품절';
+  if (soldOut) return '구매 완료';
+  return buying ? '구매 중...' : '구매';
+};
 
 const formatSaleLeft = (ms: number) => {
   if (!Number.isFinite(ms)) return '';
@@ -110,11 +106,9 @@ export const ShopTab: React.FC = () => {
 
   // URL category 쿼리 파라미터를 기반으로 초기 shopType 결정
   const categoryParam = searchParams.get('category');
-  const initialShopType = (categoryParam === 'name_effect' || categoryParam === 'border')
-    ? categoryParam
-    : 'border';
+  const initialShopType = isShopCategory(categoryParam) ? categoryParam : 'border';
 
-  const [shopType, setShopType] = useState<'border' | 'name_effect'>(initialShopType);
+  const [shopType, setShopType] = useState<ShopItem['type']>(initialShopType);
   const [shopSearch, setShopSearch] = useState('');
   const [shopSort, setShopSort] = useState<'latest' | 'price_asc' | 'price_desc' | 'name_asc'>('latest');
   const [buying, setBuying] = useState<number | null>(null);
@@ -122,17 +116,15 @@ export const ShopTab: React.FC = () => {
   // 외부(뒤로가기 등)에서 URL 파라미터가 바뀔 때 상태 동기화
   useEffect(() => {
     const param = searchParams.get('category');
-    if (param === 'border' || param === 'name_effect') {
-      setShopType(param);
-    }
+    setShopType(isShopCategory(param) ? param : 'border');
   }, [searchParams]);
 
   // 카테고리 전환 시 URL 쿼리 파라미터 동기화
-  const handleShopTypeChange = (type: 'border' | 'name_effect') => {
+  const handleShopTypeChange = (type: ShopItem['type']) => {
     setShopType(type);
     const newParams = new URLSearchParams(window.location.search);
     newParams.set('category', type);
-    router.replace(`/shop?${newParams.toString()}`);
+    router.replace(`/shop?${newParams.toString()}`, { scroll: false });
   };
 
   useEffect(() => {
@@ -179,7 +171,7 @@ export const ShopTab: React.FC = () => {
       const res = await apiFetch('/shop/items');
       if (res.ok) {
         const payload: unknown = await res.json();
-        setItems(Array.isArray(payload) ? payload.filter((item): item is ShopItem => item?.type === 'border' || item?.type === 'name_effect') : []);
+        setItems(Array.isArray(payload) ? payload.filter((item): item is ShopItem => isShopCategory(item?.type)) : []);
       }
     } catch { /* noop */ }
   };
@@ -390,7 +382,8 @@ export const ShopTab: React.FC = () => {
     .filter((item) => {
       const query = shopSearch.trim();
       if (!query) return true;
-      return fuzzyScore(item.name || '', query) !== null || fuzzyScore(item.description || '', query) !== null;
+      return fuzzyScore(item.name || '', query) !== null || fuzzyScore(item.description || '', query) !== null
+        || (item.type === 'sticker_pack' && parseStickerPack(item.style_json).some(sticker => fuzzyScore(sticker.name, query) !== null));
     })
     .sort((a, b) => {
       if (shopSort === 'price_asc') return a.price - b.price;
@@ -402,6 +395,7 @@ export const ShopTab: React.FC = () => {
   const cosmeticTotal = filtered.length;
   const cosmeticTotalPages = Math.ceil(cosmeticTotal / 8);
   const paginatedCosmetics = filtered.slice((cosmeticPage - 1) * 8, cosmeticPage * 8);
+  const previewPack = previewCosmetic?.type === 'sticker_pack' && items.find(item => item.id === previewCosmetic.id);
 
   const tenDrawPaidCount = user?.freeDrawInterval === 0
     ? 0
@@ -618,29 +612,34 @@ export const ShopTab: React.FC = () => {
           </section>
 
           {/* 상점 */}
-          <section data-tour="shop-cosmetics" className="cute-surface rounded-[2rem] p-6 space-y-5">
+          <section id="cosmetics" data-tour="shop-cosmetics" className="cute-surface scroll-mt-20 rounded-[2rem] p-4 space-y-5 sm:p-6">
             <div className="flex items-center justify-between">
               <h2 className="cute-outline-soft flex items-center gap-2 text-2xl font-black"><Store className="h-5.5 w-5.5 text-primary" /> 코스메틱 상점</h2>
               {user && <span className="cute-number-font flex items-center gap-1 text-xs font-bold text-primary"><Coins className="h-3.5 w-3.5" /> {user.point.toLocaleString()} P</span>}
             </div>
-            <p className="text-xs text-muted-foreground">포인트로 카드 테두리와 이름 이펙트를 구매하세요. 구매한 코스메틱은 보관함에서 카드에 장착할 수 있습니다.</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {shopType === 'sticker_pack' ? '한 팩에 종류별로 한 장씩 들어 있어요. 같은 팩을 더 구매하면 여러 카드에 붙일 수 있어요.'
+                : '테두리, 이름 이펙트, 스티커 팩을 구매해 보관함에서 카드를 꾸며 보세요.'}
+            </p>
 
             {/* 종류 탭 (아이콘 추가로 시각적 조화성 증대) */}
             <div data-tour="shop-cosmetic-tools" className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-              <div className="flex rounded-lg bg-secondary p-1 w-fit border border-border/40">
+              <div className="flex w-full flex-wrap rounded-lg border border-border/40 bg-secondary p-1 sm:w-fit">
                 {([
                   ['border', '테두리', Layers],
-                  ['name_effect', '이름 이펙트', Sparkles]
+                  ['name_effect', '이름 이펙트', Sparkles],
+                  ['sticker_pack', '스티커 팩', Sticker]
                 ] as const).map(([t, label, Icon]) => (
                   <button
                     key={t}
                     onClick={() => handleShopTypeChange(t)}
-                    className={`cute-wiggle-hover flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-bold transition-all duration-150 ${shopType === t
+                    aria-pressed={shopType === t}
+                    className={`cute-wiggle-hover flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 py-2 text-xs font-bold transition-all duration-150 sm:px-3.5 ${shopType === t
                         ? 'bg-card text-foreground shadow-sm font-extrabold'
                         : 'text-muted-foreground hover:text-foreground'
                       }`}
                   >
-                    <Icon className="h-3.5 w-3.5" />
+                    <Icon className="hidden h-3.5 w-3.5 min-[380px]:block" />
                     {label}
                   </button>
                 ))}
@@ -669,11 +668,14 @@ export const ShopTab: React.FC = () => {
             </div>
 
             {paginatedCosmetics.length === 0 ? (
-              <p className="text-center text-xs text-muted-foreground py-10">판매 중인 {shopType === 'border' ? '테두리' : '이름 이펙트'}가 없습니다.</p>
+              <p className="text-center text-xs text-muted-foreground py-10">{shopSearch.trim() ? '검색 결과가 없습니다.'
+                : shopType === 'sticker_pack' ? '판매 중인 스티커 팩이 없습니다.'
+                : shopType === 'border' ? '판매 중인 테두리가 없습니다.' : '판매 중인 이름 이펙트가 없습니다.'}</p>
             ) : (
               <div className="space-y-6">
                 <div className="grid grid-cols-2 items-stretch gap-3 sm:grid-cols-3 lg:grid-cols-4">
                   {paginatedCosmetics.map((item) => {
+                    const isPack = item.type === 'sticker_pack';
                     const limited = item.purchase_limit > 0;
                     const bought = purchased[item.id] || 0;
                     const soldOut = limited && bought >= item.purchase_limit;
@@ -686,28 +688,24 @@ export const ShopTab: React.FC = () => {
                     return (
                       <div
                         key={item.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => setPreviewCosmetic(item)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
-                            event.preventDefault();
-                            setPreviewCosmetic(item);
-                          }
-                        }}
-                        className={`shop-cosmetic-card cute-card-pop grid min-h-[17.25rem] cursor-pointer grid-rows-[5.5rem_minmax(3.25rem,auto)_1fr_auto] rounded-[1.25rem] border p-3 text-center transition hover:border-primary/40 ${saleState.isLimited
+                        className={`shop-cosmetic-card cute-card-pop relative grid min-h-[17.25rem] rounded-[1.25rem] border p-3 text-center transition hover:border-primary/40 ${isPack ? 'grid-rows-[8.5rem_minmax(3.25rem,auto)_1fr_auto]' : 'grid-rows-[5.5rem_minmax(3.25rem,auto)_1fr_auto]'} ${saleState.isLimited
                           ? 'border-amber-300/55 bg-gradient-to-b from-amber-100/45 via-secondary/25 to-card shadow-[0_14px_35px_rgba(245,158,11,0.12)] dark:border-amber-300/20 dark:from-amber-400/10 dark:via-secondary/20 dark:to-card'
                           : 'border-border bg-secondary/25 hover:bg-secondary/35'
                         }`}
                       >
                         {/* 미리보기 */}
-                        <div className="relative flex h-[5.5rem] items-center justify-center">
+                        <button type="button" aria-label={`${item.name} 미리보기`}
+                          onClick={() => setPreviewCosmetic(item)}
+                          className="absolute inset-0 z-10 cursor-pointer rounded-[inherit] focus-visible:ring-2 focus-visible:ring-primary" />
+                        <div className="relative flex min-w-0 items-center justify-center">
                           {saleState.isLimited && (
-                            <span className="absolute left-0 top-0 z-10 inline-flex items-center gap-1 rounded-full border border-amber-300/60 bg-amber-300/20 px-2 py-0.5 text-[8px] font-black text-amber-700 shadow-sm dark:border-amber-200/20 dark:bg-amber-300/15 dark:text-amber-200">
+                            <span className="pointer-events-none absolute left-0 top-0 z-10 inline-flex items-center gap-1 rounded-full border border-amber-300/60 bg-amber-300/20 px-2 py-0.5 text-[8px] font-black text-amber-700 shadow-sm dark:border-amber-200/20 dark:bg-amber-300/15 dark:text-amber-200">
                               <BadgePercent className="h-2.5 w-2.5" /> 한정
                             </span>
                           )}
-                          {item.type === 'border' ? (
+                          {isPack ? (
+                            <PackThumbnail stickers={parseStickerPack(item.style_json)} />
+                          ) : item.type === 'border' ? (
                             <div className="cosmetic-list-preview relative h-[5.2rem] w-[3.25rem] overflow-visible">
                               <div
                                 className="pointer-events-none absolute left-0 top-0"
@@ -771,7 +769,7 @@ export const ShopTab: React.FC = () => {
                           <div className="cute-number-font flex h-5 items-center justify-center gap-1 text-[11px] font-black text-primary"><Coins className="h-3.5 w-3.5" /> {item.price.toLocaleString()}</div>
                           <div className="flex h-4 items-center justify-center gap-2">
                             {owned[item.id] ? (
-                              <span className="text-[9px] font-bold text-emerald-500">보유 {owned[item.id]}개</span>
+                              <span className="text-[9px] font-bold text-emerald-500">보유 {owned[item.id]}{isPack ? '팩' : '개'}</span>
                             ) : null}
                             {limited && (
                               <span className={`text-[9px] font-bold ${soldOut ? 'text-rose-500' : 'text-muted-foreground'}`}>구매 {bought}/{item.purchase_limit}</span>
@@ -779,14 +777,11 @@ export const ShopTab: React.FC = () => {
                           </div>
                         </div>
                         <button
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            handleBuy(item);
-                          }}
-                          disabled={buying === item.id || soldOut || saleBlocked}
-                          className="cute-wiggle-hover flex h-8 w-full items-center justify-center gap-1 rounded-xl bg-primary text-[11px] font-bold text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
+                          onClick={() => void handleBuy(item)}
+                          disabled={buying !== null || soldOut || saleBlocked}
+                          className="cute-wiggle-hover relative z-20 flex h-8 w-full items-center justify-center gap-1 rounded-xl bg-primary text-[11px] font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
                         >
-                          <ShoppingBag className="h-3.5 w-3.5" /> {saleState.notStarted ? '판매 예정' : saleState.ended ? '판매 종료' : saleState.totalSoldOut ? '품절' : soldOut ? '구매 완료' : buying === item.id ? '구매 중...' : '구매'}
+                          <ShoppingBag className="h-3.5 w-3.5" /> {getPurchaseLabel(saleState, soldOut, buying === item.id)}
                         </button>
                       </div>
                     );
@@ -828,11 +823,20 @@ export const ShopTab: React.FC = () => {
             )}
 
             <button onClick={() => setActiveTab('inventory')} className="w-full rounded-2xl bg-secondary py-2.5 text-xs font-bold text-muted-foreground transition hover:bg-secondary/80">
-              보관함으로 이동하여 카드에 장착하기 →
+              {shopType === 'sticker_pack' ? '보관함에서 스티커 붙이기 →' : '보관함으로 이동하여 카드에 장착하기 →'}
             </button>
           </section>
         </div>
-      {previewCosmetic && (
+      {previewPack && (() => {
+        const sale = getShopSaleState(previewPack, nowTs);
+        const soldOut = previewPack.purchase_limit > 0 && (purchased[previewPack.id] || 0) >= previewPack.purchase_limit;
+        return <StickerPackDialog item={previewPack} owned={owned[previewPack.id] || 0}
+          onClose={() => setPreviewCosmetic(null)}
+          onBuy={() => { setPreviewCosmetic(null); void handleBuy(previewPack); }}
+          disabled={buying !== null || sale.notStarted || sale.ended || sale.totalSoldOut || soldOut}
+          buyLabel={getPurchaseLabel(sale, soldOut, buying === previewPack.id)} />;
+      })()}
+      {previewCosmetic && previewCosmetic.type !== 'sticker_pack' && (
         <div
           className="modal-backdrop modal-backdrop-center z-[90] bg-black/70 backdrop-blur-sm animate-in fade-in duration-150"
           onClick={() => setPreviewCosmetic(null)}

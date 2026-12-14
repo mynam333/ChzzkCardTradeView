@@ -121,6 +121,6 @@ describe('SupabaseUserCardRepository large inventories', () => {
     expect(result.reduce((sum, group) => sum + group.count, 0)).toBe(601);
     expect(ranges).toEqual([[0, 499], [500, 999]]);
     expect(streamers.in).toHaveBeenCalledTimes(1);
-    expect(userCards.select).toHaveBeenCalledWith('id, channel_id, star, border_item_id, name_effect_item_id, is_hidden, is_locked, favorite_order');
+    expect(userCards.select).toHaveBeenCalledWith('id, channel_id, star, border_item_id, name_effect_item_id, is_hidden, is_locked, favorite_order, card_stickers(card_id)');
   });
 });

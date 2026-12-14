@@ -54,6 +54,7 @@ vi.mock('../controllers/shopController', () => {
     equipToCard: unused,
     unequipFromCard: unused,
     adminGetShopItems: unused,
+    adminUploadStickerImage: unused,
     adminCreateShopItem: mocks.create,
     adminUpdateShopItem: mocks.update,
     adminResetPurchases: mocks.reset

@@ -35,6 +35,7 @@ const TABLES = [
   'streamer_registration_blocks',
   'notifications',
   'user_cosmetics',
+  'card_stickers',
   'shop_purchases',
   'user_blocks',
   'system_configs',

@@ -12,6 +12,7 @@ vi.mock('../repositories', () => ({
   titleRepository: {}
 }));
 vi.mock('../services/achievementService', () => ({ recordAchievementEvent: vi.fn() }));
+vi.mock('../services/cardStickers', () => ({ getStickersByCard: async () => new Map() }));
 
 import { clearUserCardsInFlight, getUserCards } from '../controllers/playController';
 

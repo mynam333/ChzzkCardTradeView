@@ -384,11 +384,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS uniq_notifications_group_key ON notifications(
 -- 13. 상점 아이템 (테두리 / 이름 이펙트)
 CREATE TABLE IF NOT EXISTS shop_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL,                        -- 'border' 또는 'name_effect'
+    type TEXT NOT NULL,                        -- 'border', 'name_effect', 'sticker_pack'
     name TEXT NOT NULL,
     description TEXT,
     price INTEGER NOT NULL DEFAULT 0,
-    style_json TEXT,                           -- React 인라인 스타일 객체(JSON 문자열)
+    style_json TEXT,                           -- 인라인 스타일 또는 스티커 목록(JSON 문자열)
     font_url TEXT,                             -- 이름 이펙트용 웹폰트 URL (선택)
     font_family TEXT,                          -- 폰트 패밀리명 (선택)
     active INTEGER DEFAULT 1,                  -- 판매 활성 여부 (0/1)
@@ -413,6 +413,25 @@ CREATE TABLE IF NOT EXISTS user_cosmetics (
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY(item_id) REFERENCES shop_items(id) ON DELETE CASCADE
 );
+
+-- 팩 한 장에 든 각 스티커는 한 카드에만 부착할 수 있습니다.
+CREATE TABLE IF NOT EXISTS card_stickers (
+    user_id TEXT NOT NULL,
+    item_id INTEGER NOT NULL,
+    sticker_id TEXT NOT NULL,
+    copy_no INTEGER NOT NULL CHECK (copy_no > 0),
+    card_id INTEGER NOT NULL,
+    layer INTEGER NOT NULL CHECK (layer BETWEEN 0 AND 23),
+    x REAL NOT NULL CHECK (x BETWEEN 0 AND 100),
+    y REAL NOT NULL CHECK (y BETWEEN 0 AND 100),
+    size REAL NOT NULL CHECK (size BETWEEN 6 AND 80),
+    rotation REAL NOT NULL CHECK (rotation BETWEEN -180 AND 180),
+    PRIMARY KEY (user_id, item_id, sticker_id, copy_no),
+    UNIQUE (card_id, layer),
+    FOREIGN KEY (card_id) REFERENCES user_cards(id) ON DELETE CASCADE,
+    FOREIGN KEY (item_id) REFERENCES shop_items(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_card_stickers_item ON card_stickers(item_id);
 
 -- 상점 아이템 1인 구매 횟수 (구매 제한 추적)
 CREATE TABLE IF NOT EXISTS shop_purchases (

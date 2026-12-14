@@ -15,6 +15,7 @@ import { syncUserSubscriptionTitles } from '../services/subscriptionTitleService
 import { createUserSessionEnrichment } from '../services/userSessionEnrichment';
 import { recordAchievementEvent } from '../services/achievementService';
 import { compactUserCards } from '../services/userCardsCompactService';
+import { getStickersByCard } from '../services/cardStickers';
 
 const DRAW_LOCKS = new Set<string>();
 const userCardsInFlight = new Map<string, Promise<any[]>>();
@@ -97,7 +98,15 @@ const findUserCardsCoalesced = (userId: string): Promise<any[]> => {
   const existing = userCardsInFlight.get(userId);
   if (existing) return existing;
 
-  const request = userCardRepository.findByUserId(userId).finally(() => {
+  const request = userCardRepository.findByUserId(userId).then(async cards => {
+    if (!cards.length) return cards;
+    const placements = await getStickersByCard(userId);
+    if (!placements.size) return cards;
+    return cards.map(card => {
+      const stickers = placements.get(Number(card.id));
+      return stickers ? { ...card, stickers } : card;
+    });
+  }).finally(() => {
     if (userCardsInFlight.get(userId) === request) {
       userCardsInFlight.delete(userId);
     }
@@ -123,6 +132,7 @@ export const clearUserCardsInFlight = (userId: string) => {
   userCardsInFlight.delete(userId);
   userCardGroupsInFlight.delete(userId);
   publicProfileCache.delete(userId);
+  publicProfileInFlight.delete(userId);
 };
 
 const loadDrawPool = async (): Promise<any[]> => {
@@ -570,7 +580,7 @@ export const getUserProfile = async (req: Request, res: Response) => {
     if (!user) {
       return null;
     }
-    const allCards = await userCardRepository.findByUserId(user_id);
+    const allCards = await findUserCardsCoalesced(user_id);
     const cards = allCards.filter((card: any) => !card.is_hidden);
 
     // 채널과 별 등급별로 수집 현황을 묶는다.
@@ -606,7 +616,8 @@ export const getUserProfile = async (req: Request, res: Response) => {
     candidates.sort((a, b) => {
       const sa = a.star || 0, sb = b.star || 0;
       if (sb !== sa) return sb - sa;
-      return a.channel_id.localeCompare(b.channel_id);
+      return a.channel_id.localeCompare(b.channel_id)
+        || Number(Boolean(b.stickers?.length)) - Number(Boolean(a.stickers?.length));
     });
     if (candidates.length) {
       const c = candidates[0];
@@ -616,7 +627,8 @@ export const getUserProfile = async (req: Request, res: Response) => {
         serial_number: c.streamer?.serial_number ?? null,
         streamer: publicStreamer(c.streamer),
         border: c.border || null,
-        name_effect: c.name_effect || null
+        name_effect: c.name_effect || null,
+        stickers: c.stickers || []
       };
     }
 
@@ -636,7 +648,7 @@ export const getUserProfile = async (req: Request, res: Response) => {
       collection
     };
     })().then((data) => {
-      if (data) {
+      if (data && publicProfileInFlight.get(user_id) === request) {
         publicProfileCache.set(user_id, { data, expiresAt: Date.now() + PUBLIC_PROFILE_CACHE_TTL });
         if (publicProfileCache.size > 300) {
           for (const [key, value] of publicProfileCache) {
@@ -646,7 +658,7 @@ export const getUserProfile = async (req: Request, res: Response) => {
       }
       return data;
     }).finally(() => {
-      publicProfileInFlight.delete(user_id);
+      if (publicProfileInFlight.get(user_id) === request) publicProfileInFlight.delete(user_id);
     });
     publicProfileInFlight.set(user_id, request);
     const data = await request;

@@ -156,7 +156,7 @@ export class SupabaseUserCardRepository implements IUserCardRepository {
     for (let from = 0; ; from += SupabaseUserCardRepository.PAGE_SIZE) {
       const { data, error } = await this.getClient()
         .from('user_cards')
-        .select('id, channel_id, star, border_item_id, name_effect_item_id, is_hidden, is_locked, favorite_order')
+        .select('id, channel_id, star, border_item_id, name_effect_item_id, is_hidden, is_locked, favorite_order, card_stickers(card_id)')
         .eq('user_id', userId)
         .order('id', { ascending: true })
         .range(from, from + SupabaseUserCardRepository.PAGE_SIZE - 1);
@@ -196,7 +196,7 @@ export class SupabaseUserCardRepository implements IUserCardRepository {
       const star = Number(card.star || 0);
       const key = `${card.channel_id}:${star}`;
       const existing = groups.get(key);
-      const isPlain = card.border_item_id == null && card.name_effect_item_id == null;
+      const isPlain = card.border_item_id == null && card.name_effect_item_id == null && !card.card_stickers?.length;
       if (!existing) {
         groups.set(key, {
           channel_id: card.channel_id,

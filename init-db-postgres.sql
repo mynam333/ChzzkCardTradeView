@@ -272,11 +272,11 @@ CREATE INDEX IF NOT EXISTS idx_streamers_name_trgm ON streamers USING GIN (name 
 -- user_cards가 shop_items를 외래키로 참조하므로 먼저 생성합니다.
 CREATE TABLE IF NOT EXISTS shop_items (
     id SERIAL PRIMARY KEY,
-    type TEXT NOT NULL,                          -- 'border' 또는 'name_effect'
+    type TEXT NOT NULL,                          -- 'border', 'name_effect', 'sticker_pack'
     name TEXT NOT NULL,
     description TEXT,
     price BIGINT NOT NULL DEFAULT 0,
-    style_json TEXT,                             -- React 인라인 스타일 객체(JSON 문자열)
+    style_json TEXT,                             -- 인라인 스타일 또는 스티커 목록(JSON 문자열)
     font_url TEXT,                               -- 이름 이펙트용 웹폰트 URL (선택)
     font_family TEXT,                            -- 폰트 패밀리명 (선택)
     active BOOLEAN DEFAULT TRUE,
@@ -453,6 +453,31 @@ CREATE TABLE IF NOT EXISTS user_cosmetics (
     quantity INTEGER DEFAULT 0,
     UNIQUE(user_id, item_id)
 );
+
+-- 팩 한 장에 든 각 스티커는 한 카드에만 부착할 수 있습니다.
+CREATE TABLE IF NOT EXISTS card_stickers (
+    user_id TEXT NOT NULL,
+    item_id INTEGER NOT NULL,
+    sticker_id VARCHAR(64) NOT NULL,
+    copy_no INTEGER NOT NULL CHECK (copy_no > 0),
+    card_id INTEGER NOT NULL,
+    layer INTEGER NOT NULL CHECK (layer BETWEEN 0 AND 23),
+    x DOUBLE PRECISION NOT NULL CHECK (x BETWEEN 0 AND 100),
+    y DOUBLE PRECISION NOT NULL CHECK (y BETWEEN 0 AND 100),
+    size DOUBLE PRECISION NOT NULL CHECK (size BETWEEN 6 AND 80),
+    rotation DOUBLE PRECISION NOT NULL CHECK (rotation BETWEEN -180 AND 180),
+    PRIMARY KEY (user_id, item_id, sticker_id, copy_no),
+    UNIQUE (card_id, layer),
+    FOREIGN KEY (card_id) REFERENCES user_cards(id) ON DELETE CASCADE,
+    FOREIGN KEY (item_id) REFERENCES shop_items(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_card_stickers_item ON card_stickers(item_id);
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    ALTER TABLE card_stickers ENABLE ROW LEVEL SECURITY;
+    GRANT SELECT, INSERT, DELETE ON card_stickers TO service_role;
+  END IF;
+END $$;
 
 -- 상점 아이템 1인 구매 횟수 (구매 제한 추적)
 CREATE TABLE IF NOT EXISTS shop_purchases (
@@ -1373,6 +1398,7 @@ BEGIN
        WHERE uc.user_id = p_user_id AND uc.channel_id = r.channel_id
          AND COALESCE(uc.star, 0) = r.star AND NOT COALESCE(uc.is_locked, FALSE)
          AND uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM card_stickers cs WHERE cs.card_id = uc.id)
        ORDER BY uc.id LIMIT r.wanted FOR UPDATE
     ) card
   ), sold AS (
@@ -1514,10 +1540,12 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('economy:streamer-card:' || p_channel_id));
   PERFORM channel_id FROM streamers WHERE channel_id = p_channel_id FOR UPDATE;
 
+  PERFORM id FROM users WHERE id = p_user_id FOR UPDATE;
   SELECT id INTO target_id
     FROM user_cards
    WHERE user_id = p_user_id AND channel_id = p_channel_id AND COALESCE(star, 0) = p_star
      AND NOT COALESCE(is_locked, FALSE)
+     AND NOT EXISTS (SELECT 1 FROM card_stickers cs WHERE cs.card_id = user_cards.id)
    ORDER BY id ASC
    LIMIT 1
    FOR UPDATE;
@@ -1536,6 +1564,7 @@ BEGIN
            AND id <> target_id
            AND NOT (id = ANY(material_ids))
            AND NOT COALESCE(is_locked, FALSE)
+           AND NOT EXISTS (SELECT 1 FROM card_stickers cs WHERE cs.card_id = user_cards.id)
          ORDER BY id ASC
          LIMIT material_count
          FOR UPDATE
@@ -1561,6 +1590,45 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- The service role uses this transaction when the backend connects through PostgREST.
+CREATE OR REPLACE FUNCTION save_card_stickers(p_user_id TEXT, p_card_id INTEGER, p_stickers JSONB, p_expected JSONB)
+RETURNS TEXT AS $$
+DECLARE
+  current_layout JSONB;
+BEGIN
+  IF jsonb_typeof(p_stickers) IS DISTINCT FROM 'array'
+     OR jsonb_typeof(p_expected) IS DISTINCT FROM 'array' THEN RETURN 'INVALID_LAYOUT'; END IF;
+  IF jsonb_array_length(p_stickers) > 24 OR jsonb_array_length(p_expected) > 24 THEN RETURN 'INVALID_LAYOUT'; END IF;
+
+  PERFORM id FROM users WHERE id = p_user_id FOR UPDATE;
+  PERFORM id FROM user_cards WHERE id = p_card_id AND user_id = p_user_id FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'CARD_NOT_FOUND'; END IF;
+  SELECT COALESCE(jsonb_agg(to_jsonb(s) - 'user_id' - 'card_id' - 'layer' ORDER BY layer), '[]'::jsonb)
+    INTO current_layout FROM card_stickers s WHERE s.card_id = p_card_id AND s.user_id = p_user_id;
+  IF current_layout = p_stickers THEN RETURN 'OK'; END IF;
+  IF current_layout <> p_expected THEN RETURN 'STALE_LAYOUT'; END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM jsonb_to_recordset(p_stickers) AS s(item_id INTEGER, sticker_id TEXT, copy_no INTEGER)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM user_cosmetics c JOIN shop_items i ON i.id = c.item_id
+      WHERE c.user_id = p_user_id AND c.item_id = s.item_id AND c.quantity >= s.copy_no
+        AND i.type = 'sticker_pack' AND (i.style_json::jsonb -> 'stickers') @> jsonb_build_array(jsonb_build_object('id',s.sticker_id))
+    )
+  ) THEN RETURN 'STICKER_NOT_OWNED'; END IF;
+  DELETE FROM card_stickers WHERE user_id = p_user_id AND card_id = p_card_id;
+  INSERT INTO card_stickers (user_id, card_id, layer, item_id, sticker_id, copy_no, x, y, size, rotation)
+    SELECT p_user_id, p_card_id, ord - 1, (s->>'item_id')::integer, s->>'sticker_id', (s->>'copy_no')::integer,
+           (s->>'x')::double precision, (s->>'y')::double precision,
+           (s->>'size')::double precision, (s->>'rotation')::double precision
+      FROM jsonb_array_elements(p_stickers) WITH ORDINALITY AS input(s, ord);
+  RETURN 'OK';
+EXCEPTION
+  WHEN unique_violation THEN RETURN 'STICKER_IN_USE';
+  WHEN check_violation OR not_null_violation OR invalid_text_representation OR numeric_value_out_of_range THEN RETURN 'INVALID_LAYOUT';
+END;
+$$ LANGUAGE plpgsql SECURITY INVOKER;
+
 -- 상점 구매: 포인트 차감, 보유 수량 증가, 구매 제한 카운트를 단일 트랜잭션으로 처리
 CREATE OR REPLACE FUNCTION buy_shop_item_atomic(p_user_id TEXT, p_item_id INTEGER)
 RETURNS TEXT AS $$
@@ -1570,9 +1638,14 @@ DECLARE
   updated INTEGER;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('buy_shop_item:' || p_user_id || ':' || p_item_id::TEXT));
+  -- Match the user-first lock order of sticker placement and its item foreign key.
+  PERFORM id FROM users WHERE id = p_user_id FOR UPDATE;
 
-  SELECT * INTO item FROM shop_items WHERE id = p_item_id AND active = TRUE;
+  SELECT * INTO item FROM shop_items WHERE id = p_item_id AND active = TRUE FOR UPDATE;
   IF NOT FOUND THEN RETURN 'NOT_FOUND'; END IF;
+  IF item.sale_start_at > now() THEN RETURN 'SALE_NOT_STARTED'; END IF;
+  IF item.sale_end_at <= now() THEN RETURN 'SALE_ENDED'; END IF;
+  IF item.limited_total_quantity > 0 AND item.sold_quantity >= item.limited_total_quantity THEN RETURN 'SOLD_OUT'; END IF;
 
   IF item.purchase_limit > 0 THEN
     SELECT COALESCE(count, 0) INTO bought FROM shop_purchases WHERE user_id = p_user_id AND item_id = p_item_id;
@@ -1589,6 +1662,9 @@ BEGIN
   ON CONFLICT (user_id, item_id)
   DO UPDATE SET quantity = user_cosmetics.quantity + 1;
 
+  IF item.limited_total_quantity > 0 THEN
+    UPDATE shop_items SET sold_quantity = sold_quantity + 1 WHERE id = p_item_id;
+  END IF;
   IF item.purchase_limit > 0 THEN
     INSERT INTO shop_purchases (user_id, item_id, count)
     VALUES (p_user_id, p_item_id, 1)
@@ -1611,6 +1687,7 @@ DECLARE
 BEGIN
   SELECT * INTO item FROM shop_items WHERE id = p_item_id;
   IF NOT FOUND THEN RETURN 'ITEM_NOT_FOUND'; END IF;
+  IF item.type NOT IN ('border', 'name_effect') THEN RETURN 'ITEM_TYPE_MISMATCH'; END IF;
 
   slot_col := CASE WHEN item.type = 'border' THEN 'border_item_id' ELSE 'name_effect_item_id' END;
   PERFORM pg_advisory_xact_lock(hashtext('equip_cosmetic:' || p_user_id || ':' || p_card_id::TEXT || ':' || item.type));
@@ -2139,6 +2216,7 @@ DECLARE
     'settle_streamer_card_deletion(text,text,boolean,text,text)',
     'fuse_card_atomic_v2(text,text,integer,jsonb)',
     'buy_shop_item_atomic(text,integer)',
+    'save_card_stickers(text,integer,jsonb,jsonb)',
     'equip_cosmetic_atomic(text,integer,integer)',
     'unequip_cosmetic_atomic(text,integer,text)',
     'try_acquire_scheduler_lock(text,text,timestamp with time zone)',

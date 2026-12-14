@@ -1,0 +1,108 @@
+.layer { position: absolute; inset: 0; z-index: 22; overflow: hidden; border-radius: inherit; pointer-events: none; }
+.placed { position: absolute; aspect-ratio: 1; }
+.art {
+  --x: var(--card-light-x, 50%);
+  --y: var(--card-light-y, 50%);
+  --specular: radial-gradient(circle at var(--x) var(--y), #fff 0%, #fffb 5%, transparent 40%);
+  display: block;
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+.art picture, .art img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.art[data-animated="true"] img { filter: drop-shadow(0 2px 2px #16103245); }
+.art::after {
+  position: absolute;
+  inset: 0;
+  mask: var(--sticker-mask) center / contain no-repeat;
+  background: var(--finish);
+  background-position: var(--x) var(--y);
+  mix-blend-mode: var(--blend, screen);
+  opacity: .75;
+}
+.art:is([data-effect="hologram"], [data-effect="prism"], [data-effect="foil"], [data-effect="pearl"],
+  [data-effect="frost"], [data-effect="glint"], [data-effect="aurora"])::after { content: ""; }
+.art[data-effect="hologram"] {
+  --blend: hard-light;
+  --finish: var(--specular), radial-gradient(white .6px, transparent 1px) 0 0 / 5px 5px,
+    repeating-linear-gradient(122deg, #f58cf3, #9eccff 10%, #94ffd5 18%, #fff0a3 24%, #f58cf3 34%) 0 0 / 230% 230%;
+}
+.art[data-effect="prism"] {
+  --finish: var(--specular), repeating-conic-gradient(from 45deg at var(--x) var(--y),
+    #ff3399a6 0deg 10deg, #6193ff90 18deg 31deg, #2cffe880 36deg 51deg, transparent 51deg 65deg, #edd68280 72deg);
+}
+.art[data-effect="foil"] {
+  --blend: hard-light;
+  --finish: var(--specular), repeating-linear-gradient(110deg, #cd7800, #ffd95b 12%, #fffad4 15%, #db8800 25%) 0 0 / 200% 200%;
+}
+.art[data-effect="pearl"] {
+  --finish: var(--specular), radial-gradient(ellipse at var(--x) var(--y), #ffefee93, #f49aff77 28%, #83e8ff81 54%, #fff8bcbd 70%, transparent);
+}
+.art[data-effect="frost"] {
+  --finish: var(--specular), repeating-conic-gradient(from 30deg, #ffffff82 0deg 4deg, #6be2ff42 5deg 60deg) 0 0 / 20% 20%,
+    linear-gradient(165deg, #a7e7ff, transparent 35%, #abe2ff5c 75%, white);
+}
+.art[data-effect="aurora"] {
+  --finish: radial-gradient(ellipse at 65% 100%, transparent 28%, #1aefbbaa 36%, #51f7ff 38%, #9470ff99 53%, transparent 66%) 0 0 / 185% 170%,
+    linear-gradient(128deg, #46ffbf77, transparent 35%, #7a14ffa3);
+}
+.art[data-effect="glint"] {
+  --finish: linear-gradient(115deg, transparent 39%, #fff8 46%, #fff 48%, transparent 50% 51%, #fffa 53%, transparent 58%) 0 0 / 260% 100%;
+}
+.art[data-effect="neon"] img { filter: drop-shadow(1px 0 1px #ff49c4) drop-shadow(-1px 0 1px #37fbff); }
+.art[data-effect="neon"][data-animated="true"] img { filter: drop-shadow(1px 1px 1px white) drop-shadow(2px 0 4px #ff49c4) drop-shadow(-2px 0 4px #37fbff); }
+
+/* Keep all particles in a single box, even on cards with many copies. */
+.dust {
+  position: absolute;
+  inset: -9%;
+  background: radial-gradient(circle at 8% 53%, #fff9a5 1.6%, transparent 3%),
+    radial-gradient(circle at 25% 14%, #ffc36a 1%, transparent 2%),
+    radial-gradient(circle at 95% 58%, #faffb4 2%, transparent 3%),
+    radial-gradient(circle at 66% 8%, #faffb4 1.5%, transparent 3%),
+    radial-gradient(circle at 74% 85%, white 1.3%, transparent 2%),
+    radial-gradient(circle at 41% 91%, #fedd75 1.2%, transparent 3%);
+}
+.dust::before, .dust::after {
+  content: "";
+  position: absolute;
+  width: 18%;
+  height: 18%;
+  right: 6%;
+  top: 13%;
+  clip-path: polygon(50% 0, 61% 38%, 100% 50%, 61% 62%, 50% 100%, 39% 62%, 0 50%, 39% 38%);
+  background: radial-gradient(white 20%, #fff395 50%, #ffbd37);
+}
+.dust::after { top: 65%; right: 77%; transform: scale(.75); }
+.art[data-effect="glow"] .dust { filter: drop-shadow(0 0 3px #cdff39) drop-shadow(0 0 6px #5dff86); }
+.art[data-effect="glow"] .dust::before, .art[data-effect="glow"] .dust::after {
+  clip-path: none; background: radial-gradient(white, #e7ff78 14%, #94ff8355 40%, transparent 67%);
+}
+.art[data-effect="confetti"] .dust {
+  background: linear-gradient(#ff4f99 0 0) 27% 88% / 5% 9% no-repeat, linear-gradient(#58eeff 0 0) 6% 44% / 7% 4% no-repeat,
+    linear-gradient(#ffbf1c 0 0) 83% 77% / 6% 6% no-repeat, linear-gradient(#9f70ff 0 0) 25% 25% / 5% 8% no-repeat;
+  transform: rotate(16deg);
+}
+.art[data-effect="confetti"] .dust::before, .art[data-effect="confetti"] .dust::after {
+  clip-path: none; width: 6%; height: 10%; background: #ff736b; transform: rotate(-48deg);
+}
+.art[data-effect="confetti"] .dust::after { background: #56efa7; }
+@media (prefers-reduced-motion: reduce) {
+  .art::after { mask-image: var(--still-mask); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .art[data-animated="true"] .dust { animation: sparkle 2.4s ease-in-out infinite alternate; }
+  .art[data-animated="true"][data-effect="glow"] .dust { animation: drift 4s ease-in-out infinite alternate; }
+  .art[data-animated="true"][data-effect="confetti"] .dust { animation: flutter 2.5s ease-in-out infinite; }
+  .art[data-animated="true"][data-effect="glint"]::after { animation: sweep 3.6s ease-in-out infinite; }
+  .art[data-animated="true"][data-effect="hologram"]::after { animation: shimmer 2.8s ease-in-out infinite alternate; }
+  .art[data-animated="true"][data-effect="aurora"]::after { animation: shimmer 5s ease-in-out infinite alternate; }
+}
+@keyframes sparkle { from { opacity: .48; transform: scale(.9); } to { opacity: 1; transform: scale(1.04) rotate(6deg); } }
+@keyframes drift { from { opacity: .45; transform: translate(-4%, 7%); } to { opacity: 1; transform: translate(6%, -6%) rotate(18deg); } }
+@keyframes flutter { 0%, 100% { opacity: 0; transform: translateY(-8%) rotate(8deg); } 25%, 72% { opacity: 1; } 96% { opacity: 0; transform: translateY(8%) rotate(25deg); } }
+@keyframes sweep { 0% { background-position: 100% center; } 58%, 100% { background-position: 0 center; } }
+@keyframes shimmer { from { opacity: .48; } to { opacity: .82; } }

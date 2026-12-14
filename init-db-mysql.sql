@@ -416,6 +416,23 @@ CREATE TABLE IF NOT EXISTS user_cosmetics (
     CONSTRAINT fk_user_cosmetics_item FOREIGN KEY(item_id) REFERENCES shop_items(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS card_stickers (
+    user_id VARCHAR(191) NOT NULL,
+    item_id BIGINT NOT NULL,
+    sticker_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    copy_no INTEGER NOT NULL CHECK (copy_no > 0),
+    card_id BIGINT NOT NULL,
+    layer INTEGER NOT NULL CHECK (layer BETWEEN 0 AND 23),
+    x DOUBLE NOT NULL CHECK (x BETWEEN 0 AND 100),
+    y DOUBLE NOT NULL CHECK (y BETWEEN 0 AND 100),
+    size DOUBLE NOT NULL CHECK (size BETWEEN 6 AND 80),
+    rotation DOUBLE NOT NULL CHECK (rotation BETWEEN -180 AND 180),
+    PRIMARY KEY (user_id, item_id, sticker_id, copy_no),
+    UNIQUE (card_id, layer),
+    FOREIGN KEY (card_id) REFERENCES user_cards(id) ON DELETE CASCADE,
+    FOREIGN KEY (item_id) REFERENCES shop_items(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS shop_purchases (
     user_id VARCHAR(191) NOT NULL,
     item_id BIGINT NOT NULL,

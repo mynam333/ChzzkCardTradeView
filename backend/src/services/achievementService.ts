@@ -1637,6 +1637,10 @@ const revocableGrantedRewards = (achievement: Achievement, loggedRewards: Achiev
     return logged.revoke_when_unmet === true || (achievement.rewards_json || []).some((current) => isRevocableReward(current) && sameRewardTarget(current, logged));
   });
 
+// A sticker pack stays in the inventory while its pieces are in use. Return just
+// the copies above the reduced quantity so the cards never retain invisible locks.
+const removeRevokedStickers = 'DELETE FROM card_stickers WHERE user_id = ? AND item_id = ? AND copy_no > ?';
+
 const revokeSqliteCosmeticReward = (db: any, userId: string, achievement: Achievement, reward: Extract<AchievementReward, { type: 'cosmetic' }>) => {
   let remaining = Math.max(1, Math.trunc(Number(reward.quantity || 1)));
   const itemId = Number(reward.item_id);
@@ -1646,6 +1650,7 @@ const revokeSqliteCosmeticReward = (db: any, userId: string, achievement: Achiev
     const nextQty = Number(owned.quantity || 0) - fromInventory;
     if (nextQty > 0) db.prepare('UPDATE user_cosmetics SET quantity = ? WHERE user_id = ? AND item_id = ?').run(nextQty, userId, itemId);
     else db.prepare('DELETE FROM user_cosmetics WHERE user_id = ? AND item_id = ?').run(userId, itemId);
+    db.prepare(removeRevokedStickers).run(userId, itemId, nextQty);
     remaining -= fromInventory;
   }
   if (remaining > 0) {
@@ -1709,6 +1714,7 @@ const revokeMysqlCosmeticReward = async (tx: any, userId: string, achievement: A
     const nextQty = Number(owned.quantity || 0) - fromInventory;
     if (nextQty > 0) await tx.run('UPDATE user_cosmetics SET quantity = ? WHERE user_id = ? AND item_id = ?', nextQty, userId, itemId);
     else await tx.run('DELETE FROM user_cosmetics WHERE user_id = ? AND item_id = ?', userId, itemId);
+    await tx.run(removeRevokedStickers, userId, itemId, nextQty);
     remaining -= fromInventory;
   }
   if (remaining > 0) {
@@ -1761,6 +1767,9 @@ const revokeMysqlRevocableRewards = async (userId: string, achievement: Achievem
     if (!log) return false;
     const rewards = revocableGrantedRewards(achievement, safeJsonParse<AchievementReward[]>(log.reward_json, []));
     if (rewards.length === 0) return false;
+    if (rewards.some(r => r.type === 'cosmetic')) {
+      await tx.get('SELECT id FROM users WHERE id = ? FOR UPDATE', userId);
+    }
     for (const reward of rewards) await revokeMysqlReward(tx, userId, achievement, reward);
     await tx.run("UPDATE achievement_grant_logs SET status = 'revoked', revoked_at = UTC_TIMESTAMP(), error_message = ? WHERE id = ?", 'condition_unmet', log.id);
     return true;

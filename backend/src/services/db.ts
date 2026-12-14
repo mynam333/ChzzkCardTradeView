@@ -411,6 +411,22 @@ const normalizeMysqlIsoDateColumn = async (db: MysqlDb, table: string, column: s
 };
 
 const ensureMysqlCompatibilityMigrations = async (db: MysqlDb) => {
+  await db.run(`CREATE TABLE IF NOT EXISTS card_stickers (
+    user_id VARCHAR(191) NOT NULL,
+    item_id BIGINT NOT NULL,
+    sticker_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    copy_no INTEGER NOT NULL CHECK (copy_no > 0),
+    card_id BIGINT NOT NULL,
+    layer INTEGER NOT NULL CHECK (layer BETWEEN 0 AND 23),
+    x DOUBLE NOT NULL CHECK (x BETWEEN 0 AND 100),
+    y DOUBLE NOT NULL CHECK (y BETWEEN 0 AND 100),
+    size DOUBLE NOT NULL CHECK (size BETWEEN 6 AND 80),
+    rotation DOUBLE NOT NULL CHECK (rotation BETWEEN -180 AND 180),
+    PRIMARY KEY (user_id, item_id, sticker_id, copy_no),
+    UNIQUE (card_id, layer),
+    FOREIGN KEY (card_id) REFERENCES user_cards(id) ON DELETE CASCADE,
+    FOREIGN KEY (item_id) REFERENCES shop_items(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;`);
   await ensureMysqlColumn(db, 'users', 'ticket_fragments', 'ticket_fragments INT NOT NULL DEFAULT 0');
   await db.run(`CREATE TABLE IF NOT EXISTS card_sale_receipts (
     user_id VARCHAR(191) NOT NULL,
@@ -907,6 +923,29 @@ const ensureMysqlCompatibilityMigrations = async (db: MysqlDb) => {
 };
 
 export const ensurePostgresCompatibilityMigrations = async (db: PostgresDb) => {
+  await db.run(`CREATE TABLE IF NOT EXISTS card_stickers (
+    user_id TEXT NOT NULL,
+    item_id INTEGER NOT NULL,
+    sticker_id VARCHAR(64) NOT NULL,
+    copy_no INTEGER NOT NULL CHECK (copy_no > 0),
+    card_id INTEGER NOT NULL,
+    layer INTEGER NOT NULL CHECK (layer BETWEEN 0 AND 23),
+    x DOUBLE PRECISION NOT NULL CHECK (x BETWEEN 0 AND 100),
+    y DOUBLE PRECISION NOT NULL CHECK (y BETWEEN 0 AND 100),
+    size DOUBLE PRECISION NOT NULL CHECK (size BETWEEN 6 AND 80),
+    rotation DOUBLE PRECISION NOT NULL CHECK (rotation BETWEEN -180 AND 180),
+    PRIMARY KEY (user_id, item_id, sticker_id, copy_no),
+    UNIQUE (card_id, layer),
+    FOREIGN KEY (card_id) REFERENCES user_cards(id) ON DELETE CASCADE,
+    FOREIGN KEY (item_id) REFERENCES shop_items(id) ON DELETE CASCADE
+);`);
+  await db.run('CREATE INDEX IF NOT EXISTS idx_card_stickers_item ON card_stickers(item_id);');
+  await db.run(`DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+      ALTER TABLE card_stickers ENABLE ROW LEVEL SECURITY;
+      GRANT SELECT, INSERT, DELETE ON card_stickers TO service_role;
+    END IF;
+  END $$;`);
   await db.run('ALTER TABLE users ADD COLUMN IF NOT EXISTS ticket_fragments INTEGER NOT NULL DEFAULT 0 CHECK (ticket_fragments BETWEEN 0 AND 2)');
   await db.run(`CREATE TABLE IF NOT EXISTS card_sale_receipts (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

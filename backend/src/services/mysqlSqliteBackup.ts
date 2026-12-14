@@ -31,6 +31,7 @@ const BACKUP_TABLES = [
   'streamer_registration_blocks',
   'notifications',
   'user_cosmetics',
+  'card_stickers',
   'shop_purchases',
   'user_blocks',
   'friend_requests',

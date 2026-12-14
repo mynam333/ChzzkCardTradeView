@@ -5,6 +5,8 @@ import { useApp } from './AppContext';
 import { apiFetch } from '@/lib/api';
 import { borderStyle, borderClass, nameEffectStyle, proxiedImage, cardImage } from '@/lib/cosmetics';
 import { CosmeticFrame } from './CosmeticFrame';
+import { StickerLayer } from './StickerArt';
+import type { PlacedSticker } from '@/lib/stickers';
 import { CosmeticName } from './CosmeticName';
 import { StreamerTooltip } from './StreamerTooltip';
 import { toPng } from 'html-to-image';
@@ -26,6 +28,7 @@ interface StreamerLite {
   is_active?: boolean;
 }
 interface RepCard {
+  stickers?: PlacedSticker[];
   channel_id: string;
   star: number;
   serial_number: number | null;
@@ -219,6 +222,7 @@ export const ProfileModal: React.FC<{ userId: string; onClose: () => void; isOwn
                   >
                     {/* 프리미엄 테두리 코스메틱 오버레이 */}
                     <CosmeticFrame border={rep.border} />
+                    <StickerLayer stickers={rep.stickers} />
                     
                     {/* 카드 이미지 배경 */}
                     <div className="absolute inset-0 z-0">

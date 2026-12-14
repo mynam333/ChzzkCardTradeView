@@ -23,6 +23,16 @@ const makeCard = (id: number, overrides: Partial<InventoryCard> = {}): Inventory
 });
 
 describe('inventory model indexing', () => {
+  it('스티커를 붙인 한 장은 따로 표시하고 판매와 강화에서 보호하며 회수하면 다시 묶는다', () => {
+    const cards = [makeCard(1), makeCard(2), makeCard(3, { stickers: [{ sticker_id: 'moon' }] })];
+    const model = buildInventoryModel(cards);
+    expect(model.groups.map(group => group.key)).toEqual(['channel-a#0', 'card:3']);
+    expect(model.getBulkSellQuantities(getSelectableKeys(model.groups))).toEqual({ 'channel-a#0': 2 });
+    expect(model.getAvailableCount('channel-a', 0)).toBe(2);
+    cards[2].stickers = [];
+    expect(buildInventoryModel(cards).getGroup('channel-a#0')?.count).toBe(3);
+  });
+
   it('일반 카드는 채널+별로 묶고 코스메틱 장착 카드는 카드별 단독 그룹으로 유지한다', () => {
     const cards = [
       makeCard(1),

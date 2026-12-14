@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useSyncExternalStore } from "react";
 import {
   motion,
   useMotionValue,
@@ -9,6 +9,14 @@ import {
 } from "motion/react";
 import { cn } from "@/lib/utils";
 
+const touchQuery = "(hover: none), (pointer: coarse)";
+const reducedQuery = "(prefers-reduced-motion: reduce)";
+function subscribeToMotionPreferences(update: () => void) {
+  const queries = [window.matchMedia(touchQuery), window.matchMedia(reducedQuery)];
+  queries.forEach(query => query.addEventListener("change", update));
+  return () => queries.forEach(query => query.removeEventListener("change", update));
+}
+
 export const CometCard = ({
   rotateDepth = 17.5,
   translateDepth = 20,
@@ -17,6 +25,8 @@ export const CometCard = ({
   showGlare = true,
   glareOpacity = 0.6,
   disableOnTouch = true,
+  disabled = false,
+  innerClassName,
   className,
   children,
 }: {
@@ -27,11 +37,17 @@ export const CometCard = ({
   showGlare?: boolean;
   glareOpacity?: number;
   disableOnTouch?: boolean;
+  disabled?: boolean;
+  innerClassName?: string;
   className?: string;
   children: React.ReactNode;
 }) => {
   const ref = useRef<HTMLDivElement>(null);
-  const [isTouchLike, setIsTouchLike] = useState(false);
+  const avoidMotion = useSyncExternalStore(
+    subscribeToMotionPreferences,
+    () => window.matchMedia(reducedQuery).matches || (disableOnTouch && window.matchMedia(touchQuery).matches),
+    () => false,
+  );
 
   const x = useMotionValue(0);
   const y = useMotionValue(0);
@@ -65,27 +81,9 @@ export const CometCard = ({
   const glareY = useTransform(mouseYSpring, [-0.5, 0.5], [0, 100]);
 
   const glareBackground = useMotionTemplate`radial-gradient(circle at ${glareX}% ${glareY}%, rgba(255, 255, 255, 0.9) 10%, rgba(255, 255, 255, 0.75) 20%, rgba(255, 255, 255, 0) 80%)`;
-  const motionDisabled = disableOnTouch && isTouchLike;
-
-  useEffect(() => {
-    if (!disableOnTouch || typeof window === "undefined") {
-      setIsTouchLike(false);
-      return;
-    }
-
-    const query = window.matchMedia("(hover: none), (pointer: coarse)");
-    const update = () => setIsTouchLike(query.matches);
-
-    update();
-
-    if (query.addEventListener) {
-      query.addEventListener("change", update);
-      return () => query.removeEventListener("change", update);
-    }
-
-    query.addListener(update);
-    return () => query.removeListener(update);
-  }, [disableOnTouch]);
+  const motionDisabled = disabled || avoidMotion;
+  const lightX = useMotionTemplate`${glareX}%`;
+  const lightY = useMotionTemplate`${glareY}%`;
 
   useEffect(() => {
     if (!motionDisabled) return;
@@ -131,6 +129,8 @@ export const CometCard = ({
         onMouseMove={motionDisabled ? undefined : handleMouseMove}
         onMouseLeave={motionDisabled ? undefined : handleMouseLeave}
         style={{
+          "--card-light-x": motionDisabled ? "50%" : lightX,
+          "--card-light-y": motionDisabled ? "50%" : lightY,
           rotateX: motionDisabled ? 0 : rotateX,
           rotateY: motionDisabled ? 0 : rotateY,
           translateX: motionDisabled ? 0 : translateX,
@@ -141,7 +141,7 @@ export const CometCard = ({
           willChange: motionDisabled ? "auto" : "transform",
           boxShadow:
             "rgba(0, 0, 0, 0.01) 0px 520px 146px 0px, rgba(0, 0, 0, 0.04) 0px 333px 133px 0px, rgba(0, 0, 0, 0.26) 0px 83px 83px 0px, rgba(0, 0, 0, 0.29) 0px 21px 46px 0px",
-        }}
+        } as React.ComponentProps<typeof motion.div>['style']}
         initial={{ scale: 1, z: 0 }}
         whileHover={
           motionDisabled
@@ -152,7 +152,7 @@ export const CometCard = ({
                 transition: { duration: 0.2 },
               }
         }
-        className="relative rounded-2xl [image-rendering:auto]"
+        className={cn("relative rounded-2xl [image-rendering:auto]", innerClassName)}
       >
         {children}
         {showGlare && !motionDisabled && (

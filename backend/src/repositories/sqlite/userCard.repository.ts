@@ -188,6 +188,7 @@ export class SqliteUserCardRepository implements IUserCardRepository {
             FROM user_cards uc
             WHERE uc.user_id = ? AND uc.channel_id = ? AND COALESCE(uc.star, 0) = ?
               AND COALESCE(uc.is_locked, 0) = 0
+              AND NOT EXISTS (SELECT 1 FROM card_stickers cs WHERE cs.card_id = uc.id)
             ORDER BY uc.id ASC`
         ).all(userId, channelId, st) as { id: number; serial_number: number; star: number }[];
         const excluded = new Set(excludeIds.map((id) => Number(id)));
@@ -345,10 +346,10 @@ export class SqliteUserCardRepository implements IUserCardRepository {
         uc.channel_id,
         COALESCE(uc.star, 0) AS star,
         COUNT(*) AS count,
-        SUM(CASE WHEN uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL THEN 1 ELSE 0 END) AS plain_count,
+        SUM(CASE WHEN uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL AND NOT EXISTS (SELECT 1 FROM card_stickers cs WHERE cs.card_id = uc.id) THEN 1 ELSE 0 END) AS plain_count,
         SUM(CASE WHEN COALESCE(uc.is_hidden, 0) = 1 THEN 1 ELSE 0 END) AS hidden_count,
         SUM(CASE WHEN COALESCE(uc.is_locked, 0) = 1 THEN 1 ELSE 0 END) AS locked_count,
-        SUM(CASE WHEN uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL AND COALESCE(uc.is_locked, 0) = 1 THEN 1 ELSE 0 END) AS plain_locked_count,
+        SUM(CASE WHEN uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL AND COALESCE(uc.is_locked, 0) = 1 AND NOT EXISTS (SELECT 1 FROM card_stickers cs WHERE cs.card_id = uc.id) THEN 1 ELSE 0 END) AS plain_locked_count,
         SUM(CASE WHEN uc.favorite_order IS NOT NULL THEN 1 ELSE 0 END) AS favorite_count,
         MIN(uc.id) AS first_card_id,
         MIN(uc.favorite_order) AS favorite_order,
@@ -608,7 +609,8 @@ export class SqliteUserCardRepository implements IUserCardRepository {
       const earned = actions.reduce((sum, a) => sum + a.count, 0);
       db.exec('CREATE TEMP TABLE card_sale_picks (id INTEGER PRIMARY KEY)');
       const eligible = `c.user_id = ? AND COALESCE(c.is_locked, 0) = 0
-        AND c.border_item_id IS NULL AND c.name_effect_item_id IS NULL`;
+        AND c.border_item_id IS NULL AND c.name_effect_item_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM card_stickers cs WHERE cs.card_id = c.id)`;
       const picked = actions.length === 1
         ? db.prepare(`INSERT INTO temp.card_sale_picks
             SELECT c.id FROM user_cards c WHERE ${eligible} AND c.channel_id = ? AND COALESCE(c.star, 0) = ?

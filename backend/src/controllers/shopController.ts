@@ -2,7 +2,12 @@ import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/admin';
 import { IS_PRODUCTION } from '../config';
 import crypto from 'crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import sharp from 'sharp';
+import { getUploadsDir } from '../services/storagePaths';
 import * as shop from '../services/shopService';
+import { parseStickerPack } from '../services/stickerPack';
 import { minifyCss } from '../utils/css';
 import { publishRealtimeEvent } from '../services/realtimeStream';
 import { recordAchievementEvent } from '../services/achievementService';
@@ -168,6 +173,49 @@ export const unequipFromCard = async (req: AuthenticatedRequest, res: Response) 
 };
 
 // ===== 관리자 =====
+export const adminUploadStickerImage = async (req: AuthenticatedRequest, res: Response) => {
+  if (!req.file || req.file.size > 5 * 1024 * 1024) {
+    return res.status(400).json({ message: '5MB 이하의 스티커 이미지를 선택해 주세요.' });
+  }
+  let webp: Buffer;
+  let still: Buffer | undefined;
+  try {
+    const image = sharp(req.file.buffer, { limitInputPixels: 25_000_000 });
+    const metadata = await image.metadata();
+    if (!['jpeg', 'png', 'webp', 'gif'].includes(metadata.format || '')) {
+      return res.status(400).json({ message: 'PNG, WebP, JPEG, GIF 이미지를 선택해 주세요.' });
+    }
+    const frames = metadata.pages || 1;
+    if (frames > 180 || metadata.width * (metadata.pageHeight || metadata.height) * frames > 50_000_000) {
+      return res.status(400).json({ message: '최대 180프레임, 전체 5천만 화소까지 등록할 수 있습니다.' });
+    }
+    // Decode a separate first frame so a large inventory never starts hundreds of animations.
+    if (frames > 1) {
+      still = await image.resize(256, 256, { fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 90, alphaQuality: 100 }).toBuffer();
+      webp = await sharp(req.file.buffer, { animated: true, limitInputPixels: 50_000_000 })
+        .resize(480, 480, { fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 86, alphaQuality: 100, loop: metadata.loop, delay: metadata.delay }).toBuffer();
+      if (webp.length > 5 * 1024 * 1024) {
+        return res.status(400).json({ message: '변환한 스티커가 5MB를 넘습니다. 크기나 프레임 수를 줄여 주세요.' });
+      }
+    } else {
+      webp = await image.rotate().resize(640, 640, { fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 93, alphaQuality: 100 }).toBuffer();
+    }
+  } catch {
+    return res.status(400).json({ message: '이미지의 형식 또는 해상도를 확인해 주세요.' });
+  }
+  try {
+    const directory = path.join(getUploadsDir(), 'stickers');
+    const file = crypto.createHash('sha256').update(webp).digest('hex') + '.webp';
+    await mkdir(directory, { recursive: true });
+    if (still) await writeFile(path.join(directory, file.replace('.webp', '-still.webp')), still);
+    await writeFile(path.join(directory, file), webp);
+    return res.status(201).json({ image_url: '/uploads/stickers/' + file, animated: !!still });
+  } catch (err) { return fail(res, '스티커 이미지 저장 실패', err); }
+};
+
 export const adminGetShopItems = async (_req: AuthenticatedRequest, res: Response) => {
   try {
     res.set('Cache-Control', 'private, no-store');
@@ -195,6 +243,14 @@ export const adminCreateShopItem = async (req: AuthenticatedRequest, res: Respon
     } catch {
       return res.status(400).json({ error: 'BadRequest', message: '스타일(JSON) 형식이 올바르지 않습니다.' });
     }
+  }
+
+  if (type === 'sticker_pack') {
+    const stickers = parseStickerPack(processedStyleJson);
+    if (!stickers.length || typeof name !== 'string' || !name.trim() || !Number.isSafeInteger(price) || price < 0) {
+      return res.status(400).json({ error: 'BadRequest', message: '팩 이름, 가격, 스티커 1~24개의 이름과 이미지, 효과를 확인해 주세요.' });
+    }
+    processedStyleJson = JSON.stringify({ stickers });
   }
 
   try {
@@ -270,6 +326,23 @@ export const adminUpdateShopItem = async (req: AuthenticatedRequest, res: Respon
     const item = await shop.getItem(id);
     if (!item || !shop.isCardCosmeticType(item.type)) {
       return res.status(404).json({ error: 'NotFound', message: '상점 아이템을 찾을 수 없습니다.' });
+    }
+    if (item.type === 'sticker_pack' || updateData.type === 'sticker_pack') {
+      if (updateData.type !== undefined && updateData.type !== item.type) {
+        return res.status(400).json({ error: 'BadRequest', message: '스티커 팩은 다른 상품 종류로 변경할 수 없습니다.' });
+      }
+      if ((updateData.price !== undefined && (!Number.isSafeInteger(updateData.price) || updateData.price < 0))
+        || (updateData.name !== undefined && (typeof updateData.name !== 'string' || !updateData.name.trim()))) {
+        return res.status(400).json({ error: 'BadRequest', message: '팩 이름과 가격을 확인해 주세요.' });
+      }
+      if (updateData.style_json !== undefined) {
+        const stickers = parseStickerPack(updateData.style_json);
+        const ids = new Set(parseStickerPack(item.style_json).map(s => s.id));
+        if (!stickers.length || stickers.length !== ids.size || stickers.some(s => !ids.has(s.id))) {
+          return res.status(400).json({ error: 'BadRequest', message: '기존 팩의 스티커 구성은 유지해 주세요. 스티커별 이름, 이미지, 효과는 수정할 수 있습니다.' });
+        }
+        updateData.style_json = JSON.stringify({ stickers });
+      }
     }
     await shop.updateItem(id, updateData);
     publishShopUpdated('item_updated', { itemId: id });

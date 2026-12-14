@@ -19,6 +19,7 @@ export interface InventoryCard {
   name_effect_item_id?: number | null;
   border?: unknown | null;
   name_effect?: unknown | null;
+  stickers?: readonly unknown[];
   streamer?: InventoryStreamer | null;
 }
 
@@ -91,7 +92,7 @@ export const parseInventoryCardKey = (key: string) => {
 };
 
 export const hasEquippedInventoryCosmetic = (card?: InventoryCard | null) =>
-  Boolean(card?.border || card?.name_effect || card?.border_item_id || card?.name_effect_item_id);
+  Boolean(card?.border || card?.name_effect || card?.border_item_id || card?.name_effect_item_id || card?.stickers?.length);
 
 export const getInventoryGroupKey = (card: InventoryCard) =>
   hasEquippedInventoryCosmetic(card)
@@ -163,7 +164,9 @@ export function buildInventoryModel<Card extends InventoryCard>(
     cardsById.set(card.id, card);
     groupKeyByCardId.set(card.id, key);
 
-    if (!card.is_locked) availableByChannelStar.set(channelStarKey, (availableByChannelStar.get(channelStarKey) || 0) + 1);
+    if (!card.is_locked && !card.stickers?.length) {
+      availableByChannelStar.set(channelStarKey, (availableByChannelStar.get(channelStarKey) || 0) + 1);
+    }
 
     let group = groupsByKey.get(key);
     if (!group) {

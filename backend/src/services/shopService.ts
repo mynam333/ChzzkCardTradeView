@@ -6,7 +6,7 @@ import { recordMysqlPointLedger, recordSqlitePointLedger } from './pointLedger';
 import { recordMysqlAssetEvent, recordSqliteAssetEvent } from './assetEventLog';
 import { toSqlDateTime } from '../repositories/mysql/dateUtils';
 
-export const CARD_COSMETIC_TYPES = ['border', 'name_effect'] as const;
+export const CARD_COSMETIC_TYPES = ['border', 'name_effect', 'sticker_pack'] as const;
 export type CosmeticType = (typeof CARD_COSMETIC_TYPES)[number];
 export const isCardCosmeticType = (value: unknown): value is CosmeticType =>
   typeof value === 'string' && (CARD_COSMETIC_TYPES as readonly string[]).includes(value);
@@ -436,7 +436,9 @@ export const buyItem = async (userId: string, itemId: number): Promise<{ ok: boo
     try {
       let shouldInvalidateCatalog = false;
       const result = await getMysqlDb().transaction(async (tx) => {
-      const item = await tx.get('SELECT * FROM shop_items WHERE id = ? AND active = 1', itemId) as any;
+      // Use the same lock order as placement, which references shop_items on insert.
+      await tx.get('SELECT id FROM users WHERE id = ? FOR UPDATE', userId);
+      const item = await tx.get('SELECT * FROM shop_items WHERE id = ? AND active = 1 FOR UPDATE', itemId) as any;
       if (!item) return { ok: false, reason: 'NOT_FOUND' };
       const saleFailure = getItemSaleFailureReason(item);
       if (saleFailure) return { ok: false, reason: saleFailure };

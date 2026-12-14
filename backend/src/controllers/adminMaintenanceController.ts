@@ -24,6 +24,7 @@ const wipeTable = async (table: string, col: string = 'id'): Promise<void> => {
 };
 
 const clearCardCosmeticSlots = async (): Promise<void> => {
+  await wipeTable('card_stickers', 'card_id');
   if (getDbMode() === 'SUPABASE') {
     const { error } = await getSupabaseClient().from('user_cards').update({ border_item_id: null, name_effect_item_id: null }).not('id', 'is', null);
     if (error) throw error;
@@ -163,7 +164,7 @@ const listUploadFiles = (): { rel: string; size: number }[] => {
   return out;
 };
 
-/** 스트리머 커스텀 이미지로 참조 중인 파일 상대경로 집합 */
+/** 판매가 끝난 팩도 보유자가 계속 사용할 수 있습니다. */
 const getReferencedRels = async (): Promise<Set<string>> => {
   const refs = new Set<string>();
   const toRel = (u?: string | null) => {
@@ -179,6 +180,16 @@ const getReferencedRels = async (): Promise<Set<string>> => {
   for (const s of streamers) {
     toRel(s.custom_image_url);
     for (const img of (s.custom_images || [])) toRel(img);
+  }
+  const { getAllItems } = await import('../services/shopService');
+  const { parseStickerPack } = await import('../services/stickerPack');
+  for (const item of await getAllItems()) {
+    if (item.type === 'sticker_pack') {
+      for (const sticker of parseStickerPack(item.style_json)) {
+        toRel(sticker.image_url);
+        if (sticker.animated) toRel(sticker.image_url.replace('.webp', '-still.webp'));
+      }
+    }
   }
   return refs;
 };

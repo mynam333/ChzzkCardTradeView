@@ -18,7 +18,9 @@ import { CosmeticFrame } from './CosmeticFrame';
 import { CosmeticName } from './CosmeticName';
 import { ReportCardModal } from './ReportCardModal';
 import { BlindableCardImage } from './BlindableCardImage';
-import { CometCard } from '@/components/ui/comet-card';
+import { StickerLayer } from './StickerArt';
+import { StickerEditor } from './StickerEditor';
+import type { PlacedSticker } from '@/lib/stickers';
 import { buildInventoryModel, filterAndSortInventoryGroups, hasEquippedInventoryCosmetic, getSelectableKeys, type InventorySort } from '@/lib/inventoryModel';
 import { expandInventoryCards, loadJsonWithDeadline, normalizeInventoryCardIds } from '@/lib/inventoryLoad';
 import { CardSaleDialog, type SaleGroup } from './CardSaleDialog';
@@ -41,7 +43,9 @@ interface Streamer {
 }
 
 interface CosmeticRef { id: number; style_json?: string | null; font_url?: string | null; font_family?: string | null; }
+const EMPTY_STICKERS: PlacedSticker[] = [];
 interface UserCard {
+  stickers?: PlacedSticker[];
   id: number;
   channel_id: string;
   serial_number: number;
@@ -353,6 +357,7 @@ export const GachaTab: React.FC = () => {
       inventoryLoadControllerRef.current?.abort();
       inventoryLoadRequestRef.current += 1;
       setInventory([]);
+      setZoomCard(null);
       inventoryOwnerRef.current = undefined;
       setLoading(false);
       return;
@@ -360,6 +365,7 @@ export const GachaTab: React.FC = () => {
     if (inventoryOwnerRef.current !== userId) {
       inventoryOwnerRef.current = userId;
       setInventory([]);
+      setZoomCard(null);
       setSelectedCardKeys([]);
       setSelectionMode(false);
       setInventoryLoadError(null);
@@ -439,6 +445,10 @@ export const GachaTab: React.FC = () => {
 
   const openFuseModal = (card: UserCard, streamer: Streamer, star: number) => {
     if (!requireAvailabilityReady()) return;
+    if (card.stickers?.length) {
+      showAlert('작업 불가', '카드를 확대해 스티커를 회수하고 저장한 뒤 강화해 주세요.', 'warning');
+      return;
+    }
     if (card.is_locked) {
       showAlert('작업 불가', '잠금된 카드는 한계돌파 대상이 될 수 없습니다.', 'warning');
       return;
@@ -1031,6 +1041,7 @@ export const GachaTab: React.FC = () => {
                     >
                       {/* 프리미엄 테두리 코스메틱 오버레이 */}
                       <CosmeticFrame border={card.border} inventoryPreview />
+                      <StickerLayer stickers={card.stickers} />
 
                       {/* 다중 선택 모드 체크박스 오버레이 */}
                       {selectionMode ? (
@@ -1144,7 +1155,7 @@ export const GachaTab: React.FC = () => {
 
                           {/* 한계돌파 버튼 (같은 스트리머 카드를 재료로 소모) */}
                           {(() => {
-                            if (selectionMode || star >= 5) return null;
+                            if (selectionMode || star >= 5 || card.stickers?.length) return null;
                             const canFuse = !!actionCard && hasFuseMaterial(streamer.channel_id, star);
                             if (!canFuse) return null;
                             return (
@@ -1369,30 +1380,26 @@ export const GachaTab: React.FC = () => {
 
       {/* 카드 확대(상세) 모달 — 카드 외 영역 클릭 시 닫힘 */}
       {zoomCard && (() => {
-        const live = inventory.find((c) => c.id === zoomCard.id) || zoomCard;
+        const live = inventoryModel.cardsById.get(zoomCard.id) || zoomCard;
         const s = live.streamer;
         if (!s) return null;
         const star = live.star || 0;
         return (
-          <div
-            className="modal-backdrop modal-backdrop-center z-[80] bg-black/70 backdrop-blur-sm animate-in fade-in duration-150"
-            onClick={() => setZoomCard(null)}
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                width: '224px',
-                height: '358.4px',
-                transform: 'scale(min(calc(82vh / 358.4px), calc(92vw / 224px)))',
-                transformOrigin: 'center',
-              }}
-              className="animate-in zoom-in-95 duration-200"
-            >
-              <CometCard rotateDepth={8} translateDepth={10} className="h-full w-full">
+          <StickerEditor key={live.id} cardId={live.id} stickers={live.stickers ?? EMPTY_STICKERS}
+            cardsById={inventoryModel.cardsById}
+            onViewCard={id => setZoomCard(inventoryModel.cardsById.get(id) ?? null)}
+            onClose={() => setZoomCard(null)}
+            onSaved={stickers => {
+              if (inventoryUserIdRef.current !== userId) return;
+              inventoryLoadControllerRef.current?.abort();
+              inventoryLoadRequestRef.current += 1;
+              setLoading(false);
+              setInventory(current => current.map(c => c.id === live.id ? { ...c, stickers } : c));
+            }}>
                 <div
                   style={{
-                    width: '224px',
-                    height: '358.4px',
+                    width: '100%',
+                    height: '100%',
                     containerType: 'inline-size',
                     ...(borderClass(live.border) ? {} : (borderStyle(live.border) || {}))
                   }}
@@ -1410,17 +1417,17 @@ export const GachaTab: React.FC = () => {
                   <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent z-15 pointer-events-none"></div>
 
                   {/* 카드 콘텐츠 패딩 랩퍼 */}
-                  <div className="relative z-20 flex h-full w-full flex-col justify-between p-3 pointer-events-none">
+                  <div className="relative z-20 flex h-full w-full flex-col justify-between p-[5cqw] pointer-events-none">
                     {/* 상단 정보 */}
                     <div className="flex items-center justify-between w-full pointer-events-auto">
                       {isStreamerLive(s) ? (
-                        <span className="rounded bg-red-600 px-1.5 py-0.5 text-[8px] font-bold text-white flex items-center gap-0.5 animate-pulse">
+                        <span className="rounded bg-red-600 px-1.5 py-0.5 text-[3.6cqw] font-bold text-white flex items-center gap-0.5 animate-pulse">
                           <span className="h-1 w-1 rounded-full bg-white"></span> LIVE
                         </span>
                       ) : (
-                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[8px] font-bold text-zinc-400">OFFLINE</span>
+                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[3.6cqw] font-bold text-zinc-400">OFFLINE</span>
                       )}
-                      <span className="rounded bg-black/40 px-1.5 py-0.5 text-[8px] font-black text-white/90">
+                      <span className="rounded bg-black/40 px-1.5 py-0.5 text-[3.6cqw] font-black text-white/90">
                         No.{String(s.serial_number ?? 0).padStart(4, '0')}
                       </span>
                     </div>
@@ -1430,18 +1437,16 @@ export const GachaTab: React.FC = () => {
                       {star > 0 && (
                         <div className="flex items-center gap-0.5 drop-shadow">
                           {Array.from({ length: star }, (_, i) => (
-                            <span key={i} className="text-amber-300 text-[10px] leading-none">★</span>
+                            <span key={i} className="text-amber-300 text-[4.5cqw] leading-none">★</span>
                           ))}
                         </div>
                       )}
-                      <CosmeticName effect={live.name_effect} className="block text-sm font-bold tracking-tight truncate drop-shadow">{s.name}</CosmeticName>
-                      <p className="text-[8.5px] text-zinc-300 drop-shadow">{Number(s.follower_count || 0).toLocaleString('ko-KR')} 팔로워</p>
+                      <CosmeticName effect={live.name_effect} className="block text-[6.25cqw] font-bold tracking-tight truncate drop-shadow">{s.name}</CosmeticName>
+                      <p className="text-[3.8cqw] text-zinc-300 drop-shadow">{Number(s.follower_count || 0).toLocaleString('ko-KR')} 팔로워</p>
                     </div>
                   </div>
                 </div>
-              </CometCard>
-            </div>
-          </div>
+          </StickerEditor>
         );
       })()}
 
@@ -1681,8 +1686,19 @@ export const GachaTab: React.FC = () => {
             </button>
             <button
               onClick={() => {
+                setZoomCard(displayCard);
+                setContextMenu(prev => ({ ...prev, open: false }));
+              }}
+              className="w-full text-left px-4 py-2 text-xs font-bold text-foreground hover:bg-secondary/80"
+            >
+              ✨ 스티커 꾸미기{displayCard.stickers?.length ? ' · ' + displayCard.stickers.length + '장' : ''}
+            </button>
+            <button
+              onClick={() => {
                 if (!availableCard) {
                   showAlert('작업 불가', '잠금을 해제한 뒤 이용할 수 있습니다.', 'warning');
+                } else if (availableCard.stickers?.length) {
+                  showAlert('작업 불가', '카드를 확대해 스티커를 회수하고 저장한 뒤 판매해 주세요.', 'warning');
                 } else if (hasEquippedCosmetic(availableCard)) {
                   showAlert('작업 불가', '코스메틱 장착 카드는 코스메틱을 해제한 뒤 일반 판매할 수 있습니다.', 'warning');
                 } else {
@@ -1785,6 +1801,7 @@ export const GachaTab: React.FC = () => {
                     className={`relative flex flex-col justify-between overflow-hidden rounded-xl bg-card shadow-md border border-border/80 ${(live.star || 0) >= 1 ? `card-star card-star-${live.star}` : ''}`}
                   >
                     <CosmeticFrame border={live.border} />
+                    <StickerLayer stickers={live.stickers} />
                     <div className="absolute inset-0 z-0">
                       <BlindableCardImage src={inventoryCardImage(live.streamer, live.star || 0)} alt={live.streamer?.name} imageBlindMenuEnabled={false} className="h-full w-full object-cover opacity-80" />
                     </div>

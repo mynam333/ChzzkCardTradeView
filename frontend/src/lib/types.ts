@@ -5,7 +5,8 @@
 
 export type CosmeticType =
   | 'border'
-  | 'name_effect';
+  | 'name_effect'
+  | 'sticker_pack';
 
 export interface UserTitle {
   id: number;
@@ -57,6 +58,7 @@ export interface Streamer {
 
 /** 유저 보유 카드 1장 */
 export interface UserCard {
+  stickers?: import('./stickers').PlacedSticker[];
   id: number;
   channel_id: string;
   serial_number: number;

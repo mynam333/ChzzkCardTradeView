@@ -115,6 +115,7 @@ describe('shop catalog active state', () => {
   });
 
   it('rejects a purchase before a PostgreSQL Date sale start', async () => {
+    mocks.db.get.mockResolvedValueOnce({ id: 'user-1' }); // lock owner first
     mocks.db.get.mockResolvedValueOnce({
       ...shopItemRow(true),
       sale_start_at: new Date('2999-01-01T00:00:00+09:00')
@@ -128,6 +129,7 @@ describe('shop catalog active state', () => {
   });
 
   it('rejects a purchase after a PostgreSQL Date sale end', async () => {
+    mocks.db.get.mockResolvedValueOnce({ id: 'user-1' }); // lock owner first
     mocks.db.get.mockResolvedValueOnce({
       ...shopItemRow(true),
       sale_end_at: new Date('2000-01-01T00:00:00+09:00')

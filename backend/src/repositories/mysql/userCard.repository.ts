@@ -199,12 +199,14 @@ export class MysqlUserCardRepository implements IUserCardRepository {
       await ensureMysqlAssetEventLogReady(this.getDb());
       await this.getDb().transaction(async (tx) => {
         if (!(await lockEconomyChannels(tx, [channelId])).length) throw new Error('NO_TARGET');
+        await tx.get('SELECT id FROM users WHERE id = ? FOR UPDATE', userId);
         const selectAvailableIds = async (st: number, count: number, excludeIds: number[] = []) => {
           const rows = await tx.all<{ id: number; serial_number: number; star: number }>(
             `SELECT uc.id, uc.serial_number, COALESCE(uc.star, 0) AS star
                FROM user_cards uc
               WHERE uc.user_id = ? AND uc.channel_id = ? AND COALESCE(uc.star, 0) = ?
                 AND COALESCE(uc.is_locked, 0) = 0
+                AND NOT EXISTS (SELECT 1 FROM card_stickers cs WHERE cs.card_id = uc.id)
               ORDER BY uc.id ASC
               FOR UPDATE`,
             userId, channelId, st
@@ -380,10 +382,10 @@ export class MysqlUserCardRepository implements IUserCardRepository {
         uc.channel_id,
         COALESCE(uc.star, 0) AS star,
         COUNT(*) AS count,
-        SUM(CASE WHEN uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL THEN 1 ELSE 0 END) AS plain_count,
+        SUM(CASE WHEN uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL AND NOT EXISTS (SELECT 1 FROM card_stickers cs WHERE cs.card_id = uc.id) THEN 1 ELSE 0 END) AS plain_count,
         SUM(CASE WHEN COALESCE(uc.is_hidden, 0) = 1 THEN 1 ELSE 0 END) AS hidden_count,
         SUM(CASE WHEN COALESCE(uc.is_locked, 0) = 1 THEN 1 ELSE 0 END) AS locked_count,
-        SUM(CASE WHEN uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL AND COALESCE(uc.is_locked, 0) = 1 THEN 1 ELSE 0 END) AS plain_locked_count,
+        SUM(CASE WHEN uc.border_item_id IS NULL AND uc.name_effect_item_id IS NULL AND COALESCE(uc.is_locked, 0) = 1 AND NOT EXISTS (SELECT 1 FROM card_stickers cs WHERE cs.card_id = uc.id) THEN 1 ELSE 0 END) AS plain_locked_count,
         SUM(CASE WHEN uc.favorite_order IS NOT NULL THEN 1 ELSE 0 END) AS favorite_count,
         MIN(uc.id) AS first_card_id,
         MIN(uc.favorite_order) AS favorite_order,
@@ -651,6 +653,7 @@ export class MysqlUserCardRepository implements IUserCardRepository {
           const rows = await tx.all<{ id: number }>(`SELECT id FROM user_cards
              WHERE user_id = ? AND channel_id = ? AND COALESCE(star, 0) = ? AND COALESCE(is_locked, 0) = 0
                AND border_item_id IS NULL AND name_effect_item_id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM card_stickers cs WHERE cs.card_id = user_cards.id)
              ORDER BY id LIMIT ? FOR UPDATE`, userId, channelId, star, batchSize);
           if (rows.length !== batchSize) throw new Error('CARD_SHORTAGE');
           const ids = rows.map(row => row.id);

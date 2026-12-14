@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useApp } from './AppContext';
+import { StickerLayer } from './StickerArt';
+import type { PlacedSticker } from '@/lib/stickers';
 import {
   User,
   Tag,
@@ -39,6 +41,7 @@ import {
 import { startChikapoTutorial } from './TutorialGuide';
 
 interface UserCard {
+  stickers?: PlacedSticker[];
   id: number;
   channel_id: string;
   serial_number: number;
@@ -450,13 +453,17 @@ export const MyInfoTab: React.FC = () => {
   }
 
   // 대표 카드는 채널과 별 등급을 함께 식별합니다.
-  const representativeCard = inventory.find(c =>
+  const byChannelStar = new Map<string, UserCard>();
+  for (const card of inventory) {
+    const key = card.channel_id + '#' + (card.star || 0);
+    const previous = byChannelStar.get(key);
+    if (!previous || (!previous.stickers?.length && card.stickers?.length)) byChannelStar.set(key, card);
+  }
+  const uniqueCards = Array.from(byChannelStar.values());
+  const representativeCard = uniqueCards.filter(c =>
     c.channel_id === user.representativeCardChannelId
     && (user.representativeCardStar == null || (c.star || 0) === user.representativeCardStar)
-  );
-  const uniqueCards = Array.from(
-    new Map(inventory.map(c => [`${c.channel_id}#${c.star || 0}`, c])).values()
-  );
+  ).sort((a, b) => (b.star || 0) - (a.star || 0))[0];
 
   const couponRewardText = (reward: ClaimedCouponReward) => {
     if (reward.type === 'point') return `${(reward.points || 0).toLocaleString()}P`;
@@ -862,7 +869,8 @@ export const MyInfoTab: React.FC = () => {
           {/* 대표 카드 */}
           <div className="flex items-center gap-3">
             {representativeCard?.streamer ? (
-              <div className="relative h-24 w-16 overflow-hidden rounded-2xl border-2 border-primary/55 shadow">
+              <div className="relative aspect-[5/8] w-16 overflow-hidden rounded-2xl border-2 border-primary/55 shadow">
+                <StickerLayer stickers={representativeCard.stickers} />
                 <img
                   src={cardImage(representativeCard.streamer, representativeCard.star || 0)}
                   alt={representativeCard.streamer.name}
@@ -1026,7 +1034,10 @@ export const MyInfoTab: React.FC = () => {
                         onClick={() => handleSetRepresentative(card.channel_id, star)}
                         className={`cute-card-pop relative flex cursor-pointer flex-col items-center rounded-2xl border p-2 ${selected ? 'border-primary ring-2 ring-primary/25' : 'border-border/60 hover:bg-secondary/50'}`}
                       >
-                        <img src={cardImage(s, star)} alt={s.name} className="h-12 w-12 rounded-full object-cover border border-border/80" />
+                        <div className="relative aspect-[5/8] w-12 overflow-hidden rounded-lg border border-border/80">
+                          <img src={cardImage(s, star)} alt={s.name} className="h-full w-full object-cover" />
+                          <StickerLayer stickers={card.stickers} />
+                        </div>
                         <span className="mt-1.5 text-[10px] font-bold truncate max-w-full">{s.name}</span>
                         <span className="text-[9px] font-black text-primary">{star}★</span>
                         {selected && <Check className="absolute right-1 top-1 h-3.5 w-3.5 text-primary" />}
