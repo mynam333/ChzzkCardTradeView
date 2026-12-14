@@ -8,6 +8,7 @@ import { buyItem } from '../services/shopService';
 import { getStickerDrawer, getStickersByCard, saveCardStickers } from '../services/cardStickers';
 import { getUserCards, getUserProfile } from '../controllers/playController';
 import { updateCardStickers } from '../controllers/cardStickersController';
+import { claimCoupon, createCoupon } from '../controllers/couponController';
 import { createAchievement, claimAchievementReward, evaluateUserAchievements } from '../services/achievementService';
 
 const art = '/uploads/stickers/' + 'a'.repeat(64) + '.webp';
@@ -87,6 +88,32 @@ describe('Sticker ownership and placement', () => {
     expect(await saveCardStickers('owner', 1, [sky], [])).toEqual(saved);
     expect(await saveCardStickers('owner', 1, [], [])).toEqual({ ok: false, reason: 'STALE_LAYOUT' });
     expect((await getStickersByCard('owner')).get(1)).toMatchObject([sky]);
+  });
+
+  it('redeems sticker packs once per user and adds usable copies to a purchased pack', async () => {
+    const code = 'NIGHT-SKY';
+    const reward = { type: 'cosmetic', item_id: 74, quantity: 2 };
+    const created = response();
+    await createCoupon({ body: { code, coupon_type: 'multi', rewards: [reward] } } as any, created as any);
+    expect(created.statusCode).toBe(201);
+    expect(created.body.rewards).toMatchObject([reward]);
+
+    const redeem = async (id: string) => {
+      const res = response();
+      await claimCoupon({ user: { id }, body: { code } } as any, res as any);
+      return res;
+    };
+    const claimed = await redeem('owner');
+    expect(claimed.statusCode).toBe(200);
+    expect(claimed.body).toMatchObject({ reward_type: 'cosmetic', rewards: [reward], new_points: 800 });
+    expect((await redeem('owner')).statusCode).toBe(409);
+    expect((await getStickerDrawer('owner')).packs).toEqual([{ item_id: 74, name: 'Night sky', quantity: 3, ...sheet }]);
+    expect(await saveCardStickers('owner', 1, [sky, { ...sky, copy_no: 2 }, { ...sky, copy_no: 3 }], []))
+      .toMatchObject({ ok: true });
+
+    expect((await redeem('other')).statusCode).toBe(200);
+    expect((await getStickerDrawer('other')).packs).toMatchObject([{ item_id: 74, quantity: 2 }]);
+    expect(db.prepare('SELECT used_count FROM coupons WHERE code = ?').get(code)).toEqual({ used_count: 2 });
   });
 
   it('removes revoked reward stickers while retaining purchased copies on locked cards', async () => {

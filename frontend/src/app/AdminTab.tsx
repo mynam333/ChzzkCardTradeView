@@ -125,6 +125,17 @@ const emptyCouponRewardDraft = {
   quantity: 1
 };
 
+const shopItemLabels: Record<ShopItem['type'], string> = {
+  border: '테두리',
+  name_effect: '이름 이펙트',
+  sticker_pack: '스티커 팩'
+};
+
+function StickerPackThumbnail({ item, className }: { item: ShopItem; className: string }) {
+  const [cover] = parseStickerPack(item.style_json);
+  return <div className={className}>{cover && <StickerArt sticker={cover} />}</div>;
+}
+
 const getAdminStreamerSearchScore = (streamer: any, query: string): number | null => {
   const nameScore = fuzzyScore(streamer?.name || '', query);
   const channelScore = fuzzyScore(streamer?.channel_id || '', query);
@@ -294,8 +305,7 @@ export const AdminTab: React.FC = () => {
     expires_at: ''
   });
   const [couponRewardDraft, setCouponRewardDraft] = useState({ ...emptyCouponRewardDraft });
-  // 쿠폰 코스메틱 보상용 상점 아이템 목록
-  const [couponCosmetics, setCouponCosmetics] = useState<any[]>([]);
+  const couponItem = couponRewardDraft.type === 'cosmetic' ? shopItems.find(item => item.id === couponRewardDraft.item_id) : undefined;
   const [couponTitles, setCouponTitles] = useState<UserTitle[]>([]);
 
   // 공지
@@ -366,7 +376,7 @@ export const AdminTab: React.FC = () => {
   useEffect(() => {
     if (!isAdmin) return;
     if (subTab === 'dashboard') fetchStats();
-    if (subTab === 'coupons') { fetchCoupons(); fetchCouponStreamers(); fetchCouponCosmetics(); fetchCouponTitles(); }
+    if (subTab === 'coupons') { fetchCoupons(); fetchCouponStreamers(); fetchShopItems(); fetchCouponTitles(); }
     if (subTab === 'announcements') fetchAnnouncements();
     if (subTab === 'reports') {
       fetchReports();
@@ -476,15 +486,6 @@ export const AdminTab: React.FC = () => {
       if (res.ok) setCoupons(await res.json());
     } catch { /* noop */ }
   };
-  const fetchCouponCosmetics = async () => {
-    try {
-      const res = await apiFetch('/admin/shop/items');
-      if (res.ok) {
-        const items: unknown = await res.json();
-        setCouponCosmetics(Array.isArray(items) ? items.filter((item): item is ShopItem => item?.type === 'border' || item?.type === 'name_effect') : []);
-      }
-    } catch { /* noop */ }
-  };
   const fetchCouponTitles = async () => {
     try {
       const res = await apiFetch('/admin/titles');
@@ -516,8 +517,6 @@ export const AdminTab: React.FC = () => {
   // 카드 보상 쿠폰 목록 표시용 채널ID→이름 매핑
   const streamerName = (channelId: string) =>
     couponStreamers.find((s) => s.channel_id === channelId)?.name || channelId;
-  const couponItemName = (itemId?: number | null) =>
-    couponCosmetics.find((it) => it.id === itemId)?.name || `아이템#${itemId}`;
   const couponTitleName = (titleId?: number | null) =>
     couponTitles.find((title) => title.id === titleId)?.name || `칭호#${titleId}`;
   const couponRewards = (coupon: Coupon): CouponReward[] => {
@@ -531,7 +530,12 @@ export const AdminTab: React.FC = () => {
   const rewardText = (reward: CouponReward) => {
     if (reward.type === 'point') return `💰 ${(reward.points || 0).toLocaleString()}P`;
     if (reward.type === 'card') return `🃏 ${reward.label || streamerName(reward.channel_id || '')} 카드 ×${(reward.quantity || 0).toLocaleString()}`;
-    if (reward.type === 'cosmetic') return `🎨 ${reward.label || couponItemName(reward.item_id)} ×${(reward.quantity || 0).toLocaleString()}`;
+    if (reward.type === 'cosmetic') {
+      const item = shopItems.find(it => it.id === reward.item_id);
+      const name = reward.label || item?.name || `아이템#${reward.item_id}`;
+      const quantity = (reward.quantity || 0).toLocaleString();
+      return item?.type === 'sticker_pack' ? `스티커 팩 · ${name} ×${quantity}` : `🎨 ${name} ×${quantity}`;
+    }
     if (reward.type === 'title') return `🏅 ${reward.label || couponTitleName(reward.title_id)} 칭호`;
     if (reward.type === 'minigame_ticket') return `🎮 추가 미니게임 티켓 ×${(reward.quantity || 0).toLocaleString()}`;
     return `🎟 추가 무료 소환 티켓 ×${(reward.quantity || 0).toLocaleString()}`;
@@ -556,15 +560,15 @@ export const AdminTab: React.FC = () => {
       }
       reward = { type, channel_id: couponRewardDraft.channel_id, quantity: Number(couponRewardDraft.quantity) };
     } else if (type === 'cosmetic') {
-      if (!couponRewardDraft.item_id) {
+      if (!couponItem) {
         toast('지급할 코스메틱 아이템을 선택해 주세요.');
         return;
       }
-      if (!couponRewardDraft.quantity || couponRewardDraft.quantity <= 0) {
-        toast('지급할 코스메틱 수량을 입력해 주세요.');
+      if (!Number.isSafeInteger(couponRewardDraft.quantity) || couponRewardDraft.quantity <= 0) {
+        toast('지급 수량은 1 이상의 정수로 입력해 주세요.');
         return;
       }
-      reward = { type, item_id: Number(couponRewardDraft.item_id), quantity: Number(couponRewardDraft.quantity) };
+      reward = { type, item_id: couponItem.id, quantity: couponRewardDraft.quantity };
     } else if (type === 'title') {
       if (!couponRewardDraft.title_id) {
         toast('지급할 칭호를 선택해 주세요.');
@@ -2137,15 +2141,17 @@ export const AdminTab: React.FC = () => {
 
               {couponRewardDraft.type === 'cosmetic' && (
               <div className="space-y-2 rounded-lg border border-border/60 bg-card/70 p-2.5">
-                {couponCosmetics.length === 0 ? (
+                {shopItems.length === 0 ? (
                   <p className="text-[11px] text-muted-foreground py-2 text-center">등록된 코스메틱 아이템이 없습니다. 상점 관리에서 먼저 추가하세요.</p>
                 ) : (
                   <div className="max-h-40 overflow-y-auto space-y-1">
-                    {couponCosmetics.map((it) => (
-                      <button key={it.id}
+                    {shopItems.map((it) => (
+                      <button key={it.id} type="button" aria-pressed={couponRewardDraft.item_id === it.id}
                         onClick={() => setCouponRewardDraft({ ...couponRewardDraft, item_id: it.id })}
                         className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition ${couponRewardDraft.item_id === it.id ? 'bg-primary/15 ring-1 ring-primary/40' : 'hover:bg-secondary/60'}`}>
-                        {it.type === 'border' ? (
+                        {it.type === 'sticker_pack' ? (
+                          <StickerPackThumbnail item={it} className="size-8 shrink-0" />
+                        ) : it.type === 'border' ? (
                           <div className="relative h-7 w-5 shrink-0 overflow-hidden rounded bg-gradient-to-br from-secondary to-card border border-border/70"
                             style={{
                               containerType: 'inline-size',
@@ -2158,17 +2164,18 @@ export const AdminTab: React.FC = () => {
                           <CosmeticName effect={it} className="shrink-0 text-sm font-black px-1">{it.name}</CosmeticName>
                         )}
                         <span className="text-[11px] font-bold truncate flex-1">{it.name}</span>
-                        <span className="rounded bg-secondary px-1.5 py-0.5 text-[9px] font-bold text-muted-foreground shrink-0">{it.type === 'border' ? '테두리' : '이름효과'}</span>
+                        <span className="rounded bg-secondary px-1.5 py-0.5 text-[9px] font-bold text-muted-foreground shrink-0">{shopItemLabels[it.type]}</span>
                         {!it.active && <span className="rounded bg-red-500/15 px-1 text-[8px] font-bold text-red-500 shrink-0">비활성</span>}
                       </button>
                     ))}
                   </div>
                 )}
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] text-muted-foreground">지급 수량</span>
-                  <input type="number" min={1} value={couponRewardDraft.quantity}
+                  <label htmlFor="coupon-item-quantity" className="text-[11px] text-muted-foreground">지급 수량</label>
+                  <input id="coupon-item-quantity" type="number" min={1} value={couponRewardDraft.quantity}
                     onChange={(e) => setCouponRewardDraft({ ...couponRewardDraft, quantity: Number(e.target.value) })}
                     className="w-20 rounded-lg border border-border bg-card px-2 py-1.5 text-xs" />
+                  {couponItem?.type === 'sticker_pack' && <span className="text-xs font-bold">팩</span>}
                 </div>
               </div>
               )}
@@ -3884,9 +3891,7 @@ export const AdminTab: React.FC = () => {
                 <div key={item.id} className="flex items-center justify-between gap-2 rounded-lg bg-secondary/30 px-3 py-2">
                   <div className="flex items-center gap-3 min-w-0">
                     {item.type === 'sticker_pack' ? (
-                      <div className="size-10 shrink-0">
-                        {parseStickerPack(item.style_json).slice(0, 1).map(sticker => <StickerArt key={sticker.id} sticker={sticker} />)}
-                      </div>
+                      <StickerPackThumbnail item={item} className="size-10 shrink-0" />
                     ) : item.type === 'border' ? (
                       <div className="relative shrink-0 overflow-hidden rounded-lg border border-border/80 bg-gradient-to-br from-secondary to-card" style={{ width: '32px', height: '51.2px' }}>
                         <div style={{
@@ -3910,7 +3915,7 @@ export const AdminTab: React.FC = () => {
                     <div className="min-w-0">
                       <p className="text-xs font-bold truncate flex items-center gap-1.5">
                         {item.name}
-                        <span className="rounded bg-secondary px-1.5 py-0.5 text-[9px] font-bold text-muted-foreground">{item.type === 'sticker_pack' ? '스티커 팩' : item.type === 'border' ? '테두리' : '이름 이펙트'}</span>
+                        <span className="rounded bg-secondary px-1.5 py-0.5 text-[9px] font-bold text-muted-foreground">{shopItemLabels[item.type]}</span>
                         {!item.active && <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[9px] font-bold text-red-500">비활성</span>}
                         {(item.sale_start_at || item.sale_end_at || (item.limited_total_quantity || 0) > 0) && (
                           <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-600">한정</span>
